@@ -14,6 +14,7 @@ import { handleImage } from './image.ts'
 import { handleEcosystem } from './ecosystem.ts'
 import { handleSlashBridge } from './slash-bridge.ts'
 import { handleConversations } from './conversations.ts'
+import { handleSwarmStatus } from './swarm-status.ts'
 
 interface CommandEntry {
   readonly subs: readonly string[]
@@ -43,6 +44,7 @@ export const COMMAND_REGISTRY: readonly CommandEntry[] = [
     handle: handleConfig,
   },
   { subs: ['conversations', 'convs'], handle: handleConversations },
+  { subs: ['swarm'], handle: handleSwarmStatus },
   { subs: ['goal'], handle: handleGoal },
   { subs: ['session'], handle: handleSession },
   { subs: ['clear'], handle: handleClear },
