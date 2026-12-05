@@ -335,6 +335,18 @@ test('translate action: done and error states surface their own labels', () => {
 	setActionState(ACTION_KEY, 'idle');
 });
 
+test('translate action: English fallbacks when the host supplies no locale', () => {
+	setActionState(ACTION_KEY, 'idle');
+	assert.ok(renderAction({ messageId: 'msg-1', sessionId: 'sess-1' }).includes('aria-label="Rewrite this reply in plain language with Gemini"'));
+	setActionState(ACTION_KEY, 'working');
+	assert.ok(renderAction({ messageId: 'msg-1', sessionId: 'sess-1' }).includes('aria-label="Translating…"'));
+	setActionState(ACTION_KEY, 'done');
+	assert.ok(renderAction({ messageId: 'msg-1', sessionId: 'sess-1' }).includes('aria-label="Translation ready"'));
+	setActionState(ACTION_KEY, 'error');
+	assert.ok(renderAction({ messageId: 'msg-1', sessionId: 'sess-1' }).includes('aria-label="Retry"'));
+	setActionState(ACTION_KEY, 'idle');
+});
+
 test('translate action: missing ids render nothing (no session yet)', () => {
 	assert.equal(renderAction({ messageId: 'msg-1' }), '');
 	assert.equal(renderAction({ sessionId: 'sess-1' }), '');

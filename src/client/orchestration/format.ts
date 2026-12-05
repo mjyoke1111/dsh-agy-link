@@ -1,4 +1,4 @@
-// Pure formatters for the 编排 page (no React, so tests can load them).
+// Pure formatters for the Orchestration page (no React, so tests can load them).
 
 /** `12,345` → `12.3k`, `997` → `997`, `1_048_576` → `1.0M`. */
 export function formatTokens(n: number | undefined): string {

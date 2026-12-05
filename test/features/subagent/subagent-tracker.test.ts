@@ -11,27 +11,27 @@ describe('SubagentTracker and action formatting', () => {
   test('formatSubagentAction formats typical tool actions cleanly', () => {
     assert.equal(
       formatSubagentAction('Game Researcher', 'view_file', { Path: 'src/player.gd' }),
-      '[子代理 · Game Researcher] 正在查阅文件: player.gd'
+      '[Subagent · Game Researcher] Reading file: player.gd'
     )
     assert.equal(
       formatSubagentAction('Game Researcher', 'edit_file', { Path: 'src/combat/hit.gd' }),
-      '[子代理 · Game Researcher] 正在修改/创建文件: hit.gd'
+      '[Subagent · Game Researcher] Editing/creating file: hit.gd'
     )
     assert.equal(
       formatSubagentAction('Game Researcher', 'search_web', { query: 'Roguelike dopamine loop design' }),
-      '[子代理 · Game Researcher] 正在检索网络: "Roguelike dopamine loop design"'
+      '[Subagent · Game Researcher] Searching web: "Roguelike dopamine loop design"'
     )
     assert.equal(
       formatSubagentAction('Game Researcher', 'run_command', { toolSummary: 'Godot test', CommandLine: 'godot -s test.gd' }),
-      '[子代理 · Game Researcher] 正在执行终端命令: Godot test'
+      '[Subagent · Game Researcher] Running command: Godot test'
     )
     assert.equal(
       formatSubagentAction('Game Researcher', 'send_message', {}),
-      '[子代理 · Game Researcher] 阶段调研完成，正在向主代理提交报告'
+      '[Subagent · Game Researcher] Phase complete, reporting back to main agent'
     )
     assert.equal(
       formatSubagentAction('Game Researcher', 'generate_image', { prompt: 'Cyberpunk zombie portrait' }),
-      '[子代理 · Game Researcher] 正在生成参考图像: Cyberpunk zombie portrait'
+      '[Subagent · Game Researcher] Generating reference image: Cyberpunk zombie portrait'
     )
   })
 
@@ -100,13 +100,13 @@ describe('SubagentTracker and action formatting', () => {
       const ev0 = events[0]
       assert.ok(ev0 && ev0.kind === 'step')
       assert.equal(ev0.stepKind, 'subagent')
-      assert.ok(ev0.text.includes('已启动协同专员 (DeepInvestigator)'), ev0.text)
+      assert.ok(ev0.text.includes('Started subagent (DeepInvestigator)'), ev0.text)
 
       // Second event: view_file action
       const ev1 = events[1]
       assert.ok(ev1 && ev1.kind === 'step')
       assert.equal(ev1.stepKind, 'subagent')
-      assert.ok(ev1.text.includes('正在查阅文件: main.gd'))
+      assert.ok(ev1.text.includes('Reading file: main.gd'))
       assert.ok(activityNoted >= 2, 'activity must be noted to refresh watchdog')
 
       // 3. Append subsequent step (web search)
@@ -126,7 +126,7 @@ describe('SubagentTracker and action formatting', () => {
       assert.ok(events.length >= 3)
       const ev2 = events[2]
       assert.ok(ev2 && ev2.kind === 'step')
-      assert.ok(ev2.text.includes('正在检索网络: "PCG algorithms"'))
+      assert.ok(ev2.text.includes('Searching web: "PCG algorithms"'))
     } finally {
       tracker.stop()
       rmSync(root, { recursive: true, force: true })
@@ -187,7 +187,7 @@ describe('SubagentTracker and action formatting', () => {
       await new Promise((r) => setTimeout(r, 150))
 
       assert.deepEqual(actions().length, 1, 'only the complete row is reported')
-      assert.ok(actions()[0]?.includes('正在查阅文件: a.gd'))
+      assert.ok(actions()[0]?.includes('Reading file: a.gd'))
 
       // Completing the row must report it exactly once.
       writeFileSync(transcriptFile, `${secondRow.slice(20)}\n`, { flag: 'a' })
@@ -196,7 +196,7 @@ describe('SubagentTracker and action formatting', () => {
 
       const texts = actions()
       assert.equal(texts.length, 2, `expected 2 actions, got ${JSON.stringify(texts)}`)
-      assert.ok(texts[1]?.includes('正在修改/创建文件: b.gd'), texts[1])
+      assert.ok(texts[1]?.includes('Editing/creating file: b.gd'), texts[1])
     } finally {
       tracker.stop()
       rmSync(root, { recursive: true, force: true })
@@ -346,7 +346,7 @@ describe('SubagentTracker and action formatting', () => {
 
     try {
       tracker.start()
-      // 1. Subagent created already KILLED must never emit 已启动协同专员
+      // 1. Subagent created already KILLED must never emit Started subagent
       writeFileSync(
         join(subagentsDir, `${deadSubId}.json`),
         JSON.stringify({ conversationId: deadSubId, subagentDescriptor: { typeName: 'DeepCoder', role: 'Dead Worker' }, state: 'SUBAGENT_STATE_KILLED' }),
@@ -365,9 +365,9 @@ describe('SubagentTracker and action formatting', () => {
 
       await new Promise((r) => setTimeout(r, 100))
       const texts = () => events.filter((e) => e.kind === 'step').map((e) => (e.kind === 'step' ? e.text : ''))
-      assert.ok(!texts().some((t) => t.includes('Dead Worker') && t.includes('已启动协同专员')), `killed subagent must not announce launch: ${JSON.stringify(texts())}`)
-      assert.ok(texts().some((t) => t.includes('Dead Worker') && t.includes('未保持运行')), JSON.stringify(texts()))
-      assert.ok(texts().some((t) => t.includes('Research Worker') && t.includes('执行异常/中止')), JSON.stringify(texts()))
+      assert.ok(!texts().some((t) => t.includes('Dead Worker') && t.includes('Started subagent')), `killed subagent must not announce launch: ${JSON.stringify(texts())}`)
+      assert.ok(texts().some((t) => t.includes('Dead Worker') && t.includes('Subagent not running')), JSON.stringify(texts()))
+      assert.ok(texts().some((t) => t.includes('Research Worker') && t.includes('Execution failed/aborted')), JSON.stringify(texts()))
 
       // Transition live subagent to KILLED
       writeFileSync(
@@ -375,7 +375,7 @@ describe('SubagentTracker and action formatting', () => {
         JSON.stringify({ conversationId: liveSubId, subagentDescriptor: { typeName: 'DeepInvestigator', role: 'Research Worker' }, state: 'SUBAGENT_STATE_KILLED' }),
       )
       await new Promise((r) => setTimeout(r, 100))
-      assert.ok(texts().some((t) => t.includes('Research Worker') && t.includes('已停止')), JSON.stringify(texts()))
+      assert.ok(texts().some((t) => t.includes('Research Worker') && t.includes('Subagent stopped')), JSON.stringify(texts()))
 
       // Once terminal, further transcript appends must not emit noise
       const countAfterStop = events.length

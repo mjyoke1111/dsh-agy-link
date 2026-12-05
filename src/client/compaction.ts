@@ -8,10 +8,10 @@ import { translateOr } from './i18n-bridge.ts';
 // Matches the visual layout, typography, sticky header, and disclosure transitions
 // of DSH's native `@deepseek-ai/dsh-client-ui-chat` CompactionItem, enriched with
 // explicit token progression metrics:
-//   "上下文已压缩 · xxx k → yyy k tokens (-zz%)"
+//   "Context compacted · xxx k → yyy k tokens (-zz%)"
 //
 // Supports:
-// 1. Modern Markdown anchor markers: `> [✂️ **上下文已压缩**...](#agy-compaction?before=...&after=...&items=...&summary=...)`
+// 1. Modern Markdown anchor markers: `> [✂️ **Context compacted**...](#agy-compaction?before=...&after=...&items=...&summary=...)`
 // 2. Raw HTML elements: `<div class="agy-compaction-card" data-before=...>`
 // 3. Legacy escaped HTML in plain text: `<p>&lt;div class="agy-compaction-card"...&gt;</p>`
 //
@@ -233,10 +233,12 @@ export function buildCompactionRow(notice: {
 
   const metricsBar = document.createElement('div');
   metricsBar.className = 'agy-compaction-metrics-bar';
+  const beforeLabel = translateOr('compaction.before', 'Before');
+  const afterLabel = translateOr('compaction.after', 'After');
   metricsBar.innerHTML = `
-    <span class="agy-metric-item"><strong>压缩前:</strong> ${formatTokenCount(beforeTokens)} tokens</span>
+    <span class="agy-metric-item"><strong>${beforeLabel}:</strong> ${formatTokenCount(beforeTokens)} tokens</span>
     <span class="agy-metric-arrow">→</span>
-    <span class="agy-metric-item"><strong>压缩后:</strong> ${formatTokenCount(afterTokens)} tokens</span>
+    <span class="agy-metric-item"><strong>${afterLabel}:</strong> ${formatTokenCount(afterTokens)} tokens</span>
     <span class="agy-metric-badge">${reductionLabel}</span>
   `;
   body.appendChild(metricsBar);

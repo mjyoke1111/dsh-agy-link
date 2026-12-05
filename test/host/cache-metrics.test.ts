@@ -46,16 +46,16 @@ test('cache metrics: report names today, recent days and the last turn', () => {
   const m = new CacheMetrics()
   m.record({ at: at(23), reason: 'idle', stats: summarizeCacheTurn({ input_tokens: 3000, cache_read_tokens: 5000, output_tokens: 200 }) })
   const lines = formatCacheReport(m.snapshot(at(23)))
-  assert.match(lines[0]!, /缓存命中/)
-  assert.match(lines[1]!, /今日/)
+  assert.match(lines[0]!, /Cache Hit/)
+  assert.match(lines[1]!, /Today/)
   assert.ok(lines.some((l) => /reason=idle/.test(l)))
-  assert.equal(lines.some((l) => /还没有数据/.test(l)), false)
+  assert.equal(lines.some((l) => /No data yet/.test(l)), false)
 })
 
 test('cache metrics: an empty day reports zero and a hint', () => {
   const lines = formatCacheReport(new CacheMetrics().snapshot(at(25)))
-  assert.match(lines[1]!, /0 轮/)
-  assert.ok(lines.some((l) => /还没有数据/.test(l)))
+  assert.match(lines[1]!, /0 turns/)
+  assert.ok(lines.some((l) => /No data yet/.test(l)))
 })
 
 test('dayKey is the local calendar day, not UTC', () => {

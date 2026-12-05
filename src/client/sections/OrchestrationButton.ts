@@ -1,4 +1,4 @@
-// Header chip: which seat is working right now, and the way into the 编排 page.
+// Header chip: which seat is working right now, and the way into the Orchestration page.
 //
 // The point is that Orchestrator sessions change driver mid-turn: this chip says
 // "planner: orchestrator neon" then "executor: hydrogen" without opening
@@ -6,10 +6,11 @@
 //
 // It is the ONE header entry for orchestration + live subagents: the count of
 // running subagents/tasks comes from the /status tracker (`liveRunning`), which
-// every host answers, so the chip stays informative even while the 编排
+// every host answers, so the chip stays informative even while the orchestration
 // snapshot itself is unavailable. The standalone count pill is therefore not
 // rendered next to it on hosts that can open the page.
 
+import { translateOr } from '../i18n-bridge.ts'
 import { h } from '../react.ts'
 import { Button } from '../ui/Button.ts'
 import { isUiVisible, useAgyStatus } from '../status.ts'
@@ -19,7 +20,7 @@ import { canOpenOrchestrationTab, openOrchestrationTab } from '../orchestration/
 const PLANNER = '#8b5cf6'
 const EXECUTOR = '#10b981'
 
-const LABEL: Record<string, string> = { planner: '规划', executor: '执行', unknown: '模型' }
+const LABEL: Record<string, string> = { planner: 'Planner', executor: 'Executor', unknown: 'Model' }
 
 export interface OrchestrationButtonProps {
   t: (key: string, vars?: Record<string, string | number>) => string
@@ -29,7 +30,7 @@ export interface OrchestrationButtonProps {
 }
 
 /**
- * The chip: seat and workload once a turn has run, and a plain "编排" entry
+ * The chip: seat and workload once a turn has run, and a plain "Orchestration" entry
  * before that. It deliberately stays visible on any host with a right Sidebar —
  * the page has its own empty state, and a control that only appears after the
  * fact is a control nobody finds.
@@ -57,14 +58,16 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
       {
         variant: 'pill',
         title: unavailable
-          ? '打开编排页（宿主暂未提供编排数据，可能需要重启 DSH）'
-          : liveRunning > 0 ? `打开编排页 · ${liveRunning} 个子代理/后台任务运行中` : '打开编排页（本轮还没有数据）',
+          ? translateOr('orchestration.openUnavailable', 'Open Orchestration (host does not provide orchestration data yet; restarting DSH may help)')
+          : liveRunning > 0
+            ? translateOr('orchestration.openLive', liveRunning === 1 ? 'Open Orchestration · {count} subagent/background task running' : 'Open Orchestration · {count} subagents/background tasks running', { count: liveRunning })
+            : translateOr('orchestration.openEmpty', 'Open Orchestration (no data for this turn yet)'),
         className: 'agy-btn agy-orchestration-btn',
         style,
         onClick: open,
       },
       h('span', { style: { color: liveRunning > 0 ? EXECUTOR : 'var(--agy-text-secondary)', fontSize: '11px' } }, liveRunning > 0 ? '◐' : '◈'),
-      h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, '编排'),
+      h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, translateOr('orchestration.title', 'Orchestration')),
       liveRunning > 0 ? count(liveRunning) : null,
     )
   }
@@ -74,9 +77,21 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
     ? seats.find((s) => s.role === 'executor') ?? seats.find((s) => s.role === 'planner') ?? seats[0]
     : seats[0]
   const color = active === undefined ? 'var(--agy-text-secondary)' : active.role === 'planner' ? PLANNER : active.role === 'executor' ? EXECUTOR : 'var(--agy-text-secondary)'
+  const seatLabel = active === undefined ? '' : translateOr('orchestration.seat.' + active.role, LABEL[active.role] ?? 'Model')
   const title = active === undefined
-    ? '打开编排页'
-    : `${LABEL[active.role] ?? '模型'}: ${active.model} · ${active.calls} 次调用 · 本轮 ${active.inputTokens}→${active.outputTokens} tokens`
+    ? translateOr('orchestration.open', 'Open Orchestration')
+    : translateOr(
+        'orchestration.seatSummary',
+        '{seat}: {model} · {calls} {callsUnit} · turn {input}→{output} tokens',
+        {
+          seat: seatLabel,
+          model: active.model,
+          calls: active.calls,
+          callsUnit: active.calls === 1 ? 'call' : 'calls',
+          input: active.inputTokens,
+          output: active.outputTokens,
+        },
+      )
   // The snapshot's own subagent list and the live tracker can disagree for a
   // tick; the larger count is the one the user can act on right now.
   const running = Math.max(snapshot.subagents.filter((s) => s.running).length, liveRunning)
@@ -89,8 +104,8 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
       style,
       onClick: open,
     },
-    h('span', { style: { color, fontSize: '11px' }, title: live ? '本轮进行中' : '上一轮已结束' }, live ? '◐' : '◈'),
-    h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, active === undefined ? '编排' : LABEL[active.role] ?? '编排'),
+    h('span', { style: { color, fontSize: '11px' }, title: live ? translateOr('orchestration.turnLive', 'Turn in progress') : translateOr('orchestration.turnIdle', 'Previous turn finished') }, live ? '◐' : '◈'),
+    h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, active === undefined ? translateOr('orchestration.title', 'Orchestration') : seatLabel),
     active !== undefined && active.short !== ''
       ? h('span', { style: { color, fontWeight: 700, fontSize: '10.5px' } }, active.short)
       : null,

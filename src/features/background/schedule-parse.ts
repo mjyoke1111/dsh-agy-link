@@ -304,7 +304,7 @@ export function extractAttemptBackgroundSignals(
         break
       }
       const laterText = later.stepKind === 'subagent' ? later.text : ''
-      if (laterText.includes('[后台通知') && laterText.toLowerCase().includes(cand.item.stepKey.toLowerCase())) {
+      if ((laterText.includes('[Background notice') || laterText.includes('[后台通知')) && laterText.toLowerCase().includes(cand.item.stepKey.toLowerCase())) {
         sawSubstantialLaterWork = true
         break
       }

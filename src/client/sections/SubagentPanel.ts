@@ -46,7 +46,7 @@ export function groupSubagents(items: readonly SubagentItem[]): { running: Subag
 	return { running, finished }
 }
 
-/** Compact elapsed label: `2天 3小时`, `1小时 05分钟`, `4分钟 12秒`, `9秒`. */
+/** Compact elapsed label: `2d 3h`, `1h 05m`, `4m 12s`, `9s`. */
 export function formatElapsed(ms: number, w: DurationWords): string {
 	const total = Math.max(0, Math.floor(ms / 1000))
 	const d = Math.floor(total / 86400)
@@ -114,7 +114,7 @@ function row(t: (key: string) => string, it: SubagentItem, now: number): unknown
  *
  * Mirrors DSH's own background-task list: ONLY live work is shown. agy keeps
  * finished subagent descriptors around (and never flips them off ALIVE), so a
- * history section here produced a permanent "已结束 45" panel on idle sessions.
+ * history section here produced a permanent "Finished 45" panel on idle sessions.
  */
 export function renderSubagentList(
 	t: (key: string) => string,
@@ -175,7 +175,7 @@ export function SubagentControl(props: {
 
 	if (!isUiVisible(status, 'nativeSubagents')) return null
 
-	// One door per header: on a host that can open the 编排 page, that page's own
+	// One door per header: on a host that can open the Orchestration page, that page's own
 	// chip already carries the live count (`OrchestrationButton`), so this pill
 	// would only be a second button leading to the same place (v0.6.107 showed
 	// both). The popover stays for hosts without a right Sidebar.
@@ -195,7 +195,7 @@ export function SubagentControl(props: {
 		className: 'agy-btn agy-subagent-chain',
 		style: { padding: '2px 8px', fontSize: '11px', gap: '4px' },
 		...(open ? {} : {}),
-		// Merged into the 编排 page: the popover only remains for hosts without a right
+		// Merged into the Orchestration page: the popover only remains for hosts without a right
 	// Sidebar, where there is nowhere else to show the list.
 	onClick: () => {
 		if (openOrchestrationTab()) return

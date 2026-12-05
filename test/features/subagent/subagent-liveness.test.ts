@@ -81,7 +81,7 @@ test('the round ending settles every open subagent and detaches it from the live
 		tracker.stop()
 		const after = tracker.snapshot()
 		assert.equal(after.running, 0, 'stop() settles what is still open')
-		assert.ok(after.items[0]?.lastAction.includes('已结束'))
+		assert.ok(after.items[0]?.lastAction.includes('Finished'))
 		assert.equal(
 			snapshotSubagents().some((s) => s.session === 'sess-1'),
 			false,

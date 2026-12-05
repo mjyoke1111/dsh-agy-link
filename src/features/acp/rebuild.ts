@@ -40,8 +40,7 @@ export async function rebuildAcpSession(opts: {
   deps.appendAcpNotice?.(input.sessionKey, {
     kind: 'acp-reset',
     text:
-      '原常驻会话已重置（agy 侧已找不到该会话），已自动携历史上下文重建新会话。' +
-      '\nThe persistent ACP session was reset; a new one was created with the conversation history carried over.',
+      'The persistent ACP session was reset; a new one was created with the conversation history carried over.',
   })
   const previousDirs = input.addDirs
   if (input.freshPromptPlan) {

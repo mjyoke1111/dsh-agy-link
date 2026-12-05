@@ -20,7 +20,7 @@ function fake(running: number, total: number): SubagentTrackable {
         role: `R${i}`,
         typeName: 'builder',
         running: i < running,
-        lastAction: i < running ? '正在执行终端命令: build' : '已停止 (DONE)',
+        lastAction: i < running ? 'Running command: build' : 'Stopped (DONE)',
         startedAt: 1,
         lastAt: 2,
       })),

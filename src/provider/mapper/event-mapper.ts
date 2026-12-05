@@ -362,7 +362,7 @@ export class EventMapper {
         // detached task logs into the event stream: those lines are recognisable
         // and re-rendering them would re-pollute the reasoning block (and cut the
         // text block, which broke the assistant's markdown mid-sentence).
-        if (ev.stepKind === 'subagent' && ev.text.startsWith('[后台任务 · ')) return
+        if (ev.stepKind === 'subagent' && (ev.text.startsWith('[Background task · ') || ev.text.startsWith('[后台任务 · '))) return
         yield* this.ensureBlock('reasoning')
         if (ev.stepKind === 'thinking') {
           const dbThought = this.opts.resolvedThoughts?.get(absIndex)

@@ -30,8 +30,7 @@ interface TranscriptRow {
  * what happened instead of leaving a blank turn.
  */
 export const IDLE_GRACE_NO_REPLY_NOTICE =
-  '⚠️ 后台等待已结束，本轮没有收到最终答复；任务结果未确认，部分操作可能已经执行。\n'
-  + '⚠️ Background wait ended without a final reply — the task outcome is unconfirmed and some steps may have run.\n'
+  '⚠️ Background wait ended without a final reply — the task outcome is unconfirmed and some steps may have run.\n'
 
 /**
  * The final assistant reply written during the CURRENT turn, or '' when the

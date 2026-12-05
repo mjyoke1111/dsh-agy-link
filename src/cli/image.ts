@@ -33,41 +33,41 @@ import { SessionStore } from '../host/sessions.ts'
 import { resolveAgyBin } from '../host/runner.ts'
 import { createPoolQuotaHooks } from '../provider/quota-failover.ts'
 
-const USAGE = `dsh-agy-image — 用 agy 内置的 generate_image 生成图片（无需交互式会话）
+const USAGE = `dsh-agy-image — Generate images via agy's built-in generate_image tool (headless, no interactive session)
 
-用法：
-  dsh-agy-image -p "<画面描述>" [选项]
+Usage:
+  dsh-agy-image -p "<prompt>" [options]
 
-必填：
-  -p, --prompt <text>        画面描述（原样传给 generate_image.Prompt）
+Required:
+  -p, --prompt <text>        Image prompt (passed verbatim to generate_image.Prompt)
 
-可选：
-  -n, --name <stem>          产物文件名主干（默认 agy-image-<时间戳>）
+Options:
+  -n, --name <stem>          Output filename stem (default: agy-image-<timestamp>)
   -a, --aspect-ratio <w:h>   1:1 | 2:3 | 3:2 | 3:4 | 4:3 | 4:5 | 5:4 | 9:16 | 16:9 | 21:9 | 1:8 | 8:1 | 1:4 | 4:1
-  -i, --image, --ref <path>  参考图/源图（可重复；用于改图）
-  -o, --out <path>           把成图复制到该路径（或目录）
-      --model <id>           驱动调用的模型（默认跟随插件配置）
-      --effort <level>       思考档（默认 medium）
-      --timeout <seconds>    整次生成超时（默认 240）
-      --permission-mode <m>  skip | auto | plan | accept-edits（默认跟随插件配置）
-      --max-bytes <n>        接受的最大产物字节数（默认 20MiB）
-      --json                 输出结构化 JSON（含 ok/path/width/height/mime/...）
-      --force                忽略本进程内的结果缓存，重新生成
-      --dry-run              只打印将要发给 agy 的桥接提示词
-      --quiet                不打印附加信息
-  -h, --help                 本说明
-  -V, --version              版本
+  -i, --image, --ref <path>  Reference/source image path (repeatable; for image editing)
+  -o, --out <path>           Copy the generated image to this file path or directory
+      --model <id>           Model used to invoke the tool (defaults to plugin config)
+      --effort <level>       Reasoning effort level (default: medium)
+      --timeout <seconds>    End-to-end generation timeout in seconds (default: 240)
+      --permission-mode <m>  skip | auto | plan | accept-edits (defaults to plugin config)
+      --max-bytes <n>        Maximum accepted artifact size in bytes (default: 20MiB)
+      --json                 Print structured JSON (ok/path/width/height/mime/...)
+      --force                Bypass the in-process result cache and regenerate
+      --dry-run              Print the bridge prompt that would be sent to agy and exit
+      --quiet                Suppress auxiliary stderr output
+  -h, --help                 Show this help
+  -V, --version              Show version
 
-示例：
-  dsh-agy-image -p "一只戴墨镜的柴犬，扁平插画风" -a 16:9 -o ./dog.jpg
-  dsh-agy-image -p "把背景换成夜晚" -i ./day.png -n night_scene --json
+Examples:
+  dsh-agy-image -p "A Shiba Inu wearing sunglasses, flat illustration" -a 16:9 -o ./dog.jpg
+  dsh-agy-image -p "Change the background to night" -i ./day.png -n night_scene --json
 
-账号池：与 DSH 主流程共用 ~/.dsh/agy-accounts/pool.json。额度耗尽/地区拒绝
-会在重试时自动换号（与真实对话完全同一套逻辑）。
+Account pool: shares ~/.dsh/agy-accounts/pool.json with the main DSH flow.
+Quota exhaustion and regional rejections automatically rotate accounts on retry.
 
-退出码：
-  0 成功 · 2 参数错误 · 3 找不到 agy · 4 生成失败
-  5 产物校验失败 · 6 账号/地区不可用
+Exit codes:
+  0 success · 2 bad arguments · 3 agy not found · 4 generation failed
+  5 artifact validation failed · 6 account/region unavailable
 `
 
 export interface ImageCliArgs {

@@ -288,10 +288,10 @@ export interface CallbackHandle {
   close(): Promise<void>
 }
 
-const CALLBACK_SUCCESS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>登录成功</title></head>
+const CALLBACK_SUCCESS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Sign-in Successful</title></head>
 <body style="font-family:system-ui;text-align:center;padding:3rem">
-<h2>✓ 授权成功</h2>
-<p>可以关闭此标签页，返回 DeepSeek Harness。</p>
+<h2>✓ Authorization successful</h2>
+<p>You can close this tab and return to DeepSeek Harness.</p>
 </body></html>`
 
 /**

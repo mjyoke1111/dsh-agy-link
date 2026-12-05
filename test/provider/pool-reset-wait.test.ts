@@ -230,9 +230,7 @@ test('pool-reset wait: config wiring — default 15 min, entry/overrides win, 0 
 
 test('pool-reset wait: the notice carries the remaining time, the cap, the elapsed time and Stop', () => {
   const text = describePoolResetWait(12_000, 900_000, 40_000)
-  assert.match(text, /^\[agy\] 号池暂时耗尽：正在等待配额\/冷却重置（剩余约 12s，最多等 900s，已等 40s）/)
-  assert.match(text, /按 Stop 可取消/)
-  assert.match(text, /\[agy\] Antigravity pool is drained: waiting for the next quota\/cooldown reset \(~12s left, cap 900s, waited 40s\)/)
+  assert.match(text, /^\[agy\] Antigravity pool is drained: waiting for the next quota\/cooldown reset \(~12s left, cap 900s, waited 40s\)/)
   assert.match(text, /press Stop to cancel/)
 })
 
@@ -259,8 +257,8 @@ test('pool-reset wait: awaitWithNotices streams those notice lines on the reserv
     if (texts.length >= 2) release('served')
   }
   assert.ok(texts.length >= 2, 'expected repeated notices, got ' + texts.length)
-  assert.match(texts[0]!, /号池暂时耗尽/)
-  assert.match(texts[0]!, /最多等 900s/)
+  assert.match(texts[0]!, /Antigravity pool is drained/)
+  assert.match(texts[0]!, /cap 900s/)
 })
 
 test('pool-reset wait: a slow selection with nothing to report streams no empty chunk', async (t) => {
@@ -349,9 +347,9 @@ test('pool-reset wait: the adapter streams the notice into the transcript while 
     const chunk = first.value as { type: string; index: number; text: string }
     assert.equal(chunk.type, 'reasoning-delta')
     assert.equal(chunk.index, STATUS_NOTICE_BLOCK_INDEX)
-    assert.match(chunk.text, /\[agy\] 号池暂时耗尽/)
-    assert.match(chunk.text, /最多等 60s/)
-    assert.match(chunk.text, /按 Stop 可取消/)
+    assert.match(chunk.text, /\[agy\] Antigravity pool is drained/)
+    assert.match(chunk.text, /cap 60s/)
+    assert.match(chunk.text, /press Stop to cancel/)
   } finally {
     await gen.return?.(undefined as never)
     globalThis.setTimeout = realSetTimeout

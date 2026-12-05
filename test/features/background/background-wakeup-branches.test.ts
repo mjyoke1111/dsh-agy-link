@@ -232,8 +232,20 @@ describe('background wakeup helpers: argument shapes', () => {
       text: '',
       tool: { name: 'schedule', args: { DurationSeconds: 0.01, Prompt: 'poll' } },
     })
-    rec.append({ kind: 'step', stepKey: 'note', stepKind: 'subagent', text: '[后台通知] sched-x fired', raw: {} })
+    rec.append({ kind: 'step', stepKey: 'note', stepKind: 'subagent', text: '[Background notice · system] sched-x fired', raw: {} })
     assert.equal(extractAttemptBackgroundSignals(rec, Date.now() + 60_000).schedules.length, 0)
+
+    const legacy = new RunRecording()
+    legacy.append({
+      kind: 'step',
+      stepKey: 'sched-legacy',
+      stepKind: 'tool',
+      state: 'RUNNING',
+      text: '',
+      tool: { name: 'schedule', args: { DurationSeconds: 0.01, Prompt: 'poll' } },
+    })
+    legacy.append({ kind: 'step', stepKey: 'note', stepKind: 'subagent', text: '[后台通知] sched-legacy fired', raw: {} })
+    assert.equal(extractAttemptBackgroundSignals(legacy, Date.now() + 60_000).schedules.length, 0)
   })
 
   test('matchesTimerCondition covers the empty and partial-match shapes', () => {

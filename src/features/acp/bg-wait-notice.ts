@@ -125,7 +125,6 @@ export class BackgroundWaitMonitor {
     this.notified = true
     const ids = tasks.map((t) => t.taskId).join(', ')
     const text =
-      `[后台等待] 主回复已输出完毕，agy 正在等待 ${tasks.length} 个后台任务（${ids}）完成后结束本回合；若此时点击停止，这些后台任务也会被一并中止。\n` +
       `[Background wait] Main reply finished; agy is waiting for ${tasks.length} background task(s) (${ids}) before ending this turn. Stopping now will also cancel them.\n`
     this.opts.emitNotice(`acp-bg-wait-${tasks[0]!.taskId}`, text, {
       kind: 'acp-bg-wait',

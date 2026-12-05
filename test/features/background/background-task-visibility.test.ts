@@ -9,7 +9,7 @@ import { defaultConfig, type AgyEvent } from '../../../src/common/types.ts'
 import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
 import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
 import { SubagentTracker } from '../../../src/features/subagent/tracker.ts'
-import { TaskActivityTracker, formatTaskLogLine, summarizeMessageJson } from '../../../src/features/subagent/task-activity.ts'
+import { TaskActivityTracker, backgroundLogOf, formatTaskLogLine, summarizeMessageJson } from '../../../src/features/subagent/task-activity.ts'
 import { AgyAdapter } from '../../../src/host/adapter.ts'
 import { ModelCatalog } from '../../../src/host/models.ts'
 import { RunRecording } from '../../../src/host/recording.ts'
@@ -63,12 +63,12 @@ describe('background task visibility (tasks/*.log, messages/*.json, RUNNING card
       writeFileSync(join(undeliveredDir, 'uuid-msg-1.json'), msgBody)
       tracker.poll(brainDir, (ev) => emitted.push({ stepKey: ev.stepKey, text: ev.text }))
 
-      assert.ok(emitted.some((e) => e.text.includes('[后台任务 · task-10] new line on resumed task')))
-      assert.ok(emitted.some((e) => e.text.includes('[后台任务 · task-11] step 1')))
-      assert.ok(emitted.some((e) => e.text.includes('[后台任务 · task-11] step 2')))
+      assert.ok(emitted.some((e) => e.text.includes('[Background task · task-10] new line on resumed task')))
+      assert.ok(emitted.some((e) => e.text.includes('[Background task · task-11] step 1')))
+      assert.ok(emitted.some((e) => e.text.includes('[Background task · task-11] step 2')))
       const msgEventsBeforeMove = emitted.filter((e) => e.stepKey === 'task-msg-uuid-msg-1')
       assert.equal(msgEventsBeforeMove.length, 1)
-      assert.ok(msgEventsBeforeMove[0]?.text.includes('[后台通知 · task-11]'))
+      assert.ok(msgEventsBeforeMove[0]?.text.includes('[Background notice · task-11]'))
       assert.ok(msgEventsBeforeMove[0]?.text.includes('Build finished'))
 
       writeFileSync(join(msgDir, 'uuid-msg-1.json'), msgBody)
@@ -107,7 +107,7 @@ describe('background task visibility (tasks/*.log, messages/*.json, RUNNING card
       // stop() flushes one synchronous poll before stopping so tail output isn't lost on exit
       tracker.stop()
 
-      assert.ok(events.some((e) => e.kind === 'step' && e.stepKind === 'subagent' && e.text.includes('[后台任务 · task-99] Command exited with code 0.')))
+      assert.ok(events.some((e) => e.kind === 'step' && e.stepKind === 'subagent' && e.text.includes('[Background task · task-99] Command exited with code 0.')))
       assert.ok(activity >= 2)
     } finally {
       tracker.stop()
@@ -160,7 +160,9 @@ describe('background task visibility (tasks/*.log, messages/*.json, RUNNING card
   })
 
   test('helpers format single-line task logs and ignore invalid message JSON safely', () => {
-    assert.ok(formatTaskLogLine('task-1', 'a\r\n  b\tc').includes('[后台任务 · task-1] a b c'))
+    assert.ok(formatTaskLogLine('task-1', 'a\r\n  b\tc').includes('[Background task · task-1] a b c'))
+    assert.deepEqual(backgroundLogOf({ kind: 'step', stepKind: 'subagent', text: '[Background task · task-1] a b c\n' }), { taskId: 'task-1', lines: ['a b c'], skipped: 0 })
+    assert.deepEqual(backgroundLogOf({ kind: 'step', stepKind: 'subagent', text: '[Background task · task-1] … skipped 8 intermediate lines, showing latest logs\n' }), { taskId: 'task-1', lines: [], skipped: 8 })
     assert.equal(summarizeMessageJson(null), null)
     assert.equal(summarizeMessageJson({}), null)
   })
@@ -183,7 +185,7 @@ describe('background task visibility (tasks/*.log, messages/*.json, RUNNING card
       writeFileSync(logPath, lineBytes.subarray(4), { flag: 'a' })
       tracker.poll(brainDir, (ev) => out.push(ev.text))
       assert.equal(out.length, 1)
-      assert.ok(out[0]?.includes('[后台任务 · task-7] 完成检查'))
+      assert.ok(out[0]?.includes('[Background task · task-7] 完成检查'))
       assert.equal(out[0]?.includes('\uFFFD'), false)
 
       const burstLog = join(tasksDir, 'task-8.log')
@@ -191,7 +193,7 @@ describe('background task visibility (tasks/*.log, messages/*.json, RUNNING card
       writeFileSync(burstLog, manyLines)
       const burstOut: string[] = []
       tracker.poll(brainDir, (ev) => burstOut.push(ev.text))
-      assert.ok(burstOut.some((t) => t.includes('跳过 8 行中间输出')))
+      assert.ok(burstOut.some((t) => t.includes('skipped 8 intermediate lines')))
       assert.ok(burstOut.some((t) => t.includes('line-28')))
       assert.equal(burstOut.some((t) => t.includes('line-1\n')), false)
     } finally {
@@ -378,7 +380,7 @@ const fakeBin = FAKE_AGY
       // the reasoning block (and cut the assistant's text mid-sentence). They are
       // reported to the orchestration ledger instead, which the side panel shows.
       assert.equal(
-        recorded.some((e) => e.kind === 'step' && e.text.includes('[后台任务 · task-55]')),
+        recorded.some((e) => e.kind === 'step' && e.text.includes('[Background task · task-55]')),
         false,
         'task-log lines must stay out of the recorded conversation',
       )

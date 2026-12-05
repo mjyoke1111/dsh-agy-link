@@ -256,7 +256,7 @@ test('#225 runAcpAttempt arms the release only with backgroundWakeup and records
       }
       if (backgroundWakeup) {
         assert.ok(notice, 'the release is explained in the transcript')
-        assert.match((notice as { text: string }).text, /\[定时巡检\] 已设置 120s/)
+        assert.match((notice as { text: string }).text, /\[Schedule release\] A one-shot timer \(120s\)/)
       } else {
         assert.equal(notice, undefined, 'the hook is never invoked without the release being armed')
       }

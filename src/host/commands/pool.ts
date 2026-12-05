@@ -172,7 +172,7 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
       `- Isolated directory: \`${acc.dir}\``,
       `- Run \`/agy auth ${acc.id}\` to authenticate this Google account.`,
       `- The slot stays OUT of rotation (authRequired) until the login completes and a quota refresh verifies it.`,
-      `- Once logged in, run: \`/agy pool\` or click 🔄 刷新额度 in WebUI.`,
+      `- Once logged in, run: \`/agy pool\` or click 🔄 Refresh Quota in WebUI.`,
     ].join('\n'))
   }
 
