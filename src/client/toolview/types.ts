@@ -1,4 +1,3 @@
-// Structural types shared by the mirror card model and renderers.
 import type { ChecklistStepItem } from '../../common/checklist.ts';
 
 export type ToolResultBlock = {
@@ -29,33 +28,15 @@ export interface AgyToolViewProps {
 	openFile?: (path: string, opts?: unknown) => void;
 	inspect?: () => void;
 	loadImage?: unknown;
-	/** Standard locale seat, supplied when the registration declares a namespace. */
 	t?: (key: string, params?: Record<string, unknown>) => string;
 }
 
 export type CardKind =
-	| 'terminal'
-	| 'diff'
-	| 'read'
-	| 'search'
-	| 'list'
-	| 'delete'
-	| 'question'
-	| 'image'
-	| 'swarm'
-	| 'workflow'
-	| 'schedule'
-	| 'task'
-	| 'subagent'
-	| 'browser'
-	| 'checklist'
-	| 'focus'
-	| 'generic';
+	| 'terminal' | 'diff' | 'read' | 'search' | 'list' | 'delete'
+	| 'question' | 'image' | 'swarm' | 'workflow' | 'schedule' | 'task'
+	| 'subagent' | 'browser' | 'checklist' | 'focus' | 'generic';
 
-export interface CardBadge {
-	label: string;
-	tone?: 'neutral' | 'accent' | 'warn' | 'ok';
-}
+export interface CardBadge { label: string; tone?: 'neutral' | 'accent' | 'warn' | 'ok'; }
 
 export interface MirrorCardModel {
 	kind: CardKind;
@@ -80,8 +61,6 @@ export interface MirrorCardModel {
 	brief?: string;
 	url?: string;
 	badges?: readonly CardBadge[];
-	/** Inline data: images a bridged tool returned inside its payload. */
 	images?: readonly string[];
 	checklist?: readonly ChecklistStepItem[];
 }
-

@@ -1,15 +1,7 @@
-// Native dropdown dressed in the console's own tokens. The closed control
-// carries inline colours; color-scheme is set in the global CSS so the popup
-// list follows the shell theme as well.
-
 import { h } from '../react.ts';
 import { S } from '../styles.ts';
 
-export interface SelectOption {
-	value: string;
-	label: string;
-}
-
+export interface SelectOption { value: string; label: string; }
 export interface SelectProps {
 	value: string;
 	options: ReadonlyArray<SelectOption>;
@@ -25,9 +17,7 @@ export function Select({ value, options, onChange, ariaLabel, title, disabled, s
 		className: 'agy-select',
 		...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {}),
 		...(title !== undefined ? { title } : {}),
-		style: { ...S.select!, ...(style ?? {}) },
-		value,
-		disabled,
-		onChange,
-	}, options.map((option) => h('option', { key: option.value, value: option.value }, option.label)));
+		style: style ? { ...S.select!, ...style } : S.select,
+		value, disabled, onChange,
+	}, options.map((o) => h('option', { key: o.value, value: o.value }, o.label)));
 }

@@ -1,16 +1,29 @@
-// Presentation helpers: paths, clipping, previews, titles and diff stats.
-
 import { summarizeChecklist } from '../../common/checklist.ts';
 import { fillTemplate, translateOr } from '../i18n-bridge.ts';
-import type { MirrorCardModel } from './types.ts';
+import type { CardKind, MirrorCardModel } from './types.ts';
+
+const LEAD_SLASH_RE = /^[/\\]+/;
+const TRAILING_BLANK_RE = /[\t ]*\r?\n[\t ]*(\r?\n[\t ]*)*$/;
+const SEARCH_PREFIX_RE = /^(Web search|Search)\s*/i;
+const LIST_PREFIX_RE = /^List\s*(directory\s*)?/i;
+const UNDERSCORE_RE = /_/g;
+
+const KIND_TITLES: Partial<Record<CardKind, readonly [string, string]>> = {
+	terminal: ['tv.command', 'Command'], read: ['tv.read', 'Read'], list: ['tv.list', 'List'],
+	delete: ['tv.delete', 'Delete'], question: ['tv.question', 'Question'], image: ['tv.image', 'Image'],
+	swarm: ['tv.swarm', 'Swarm'], workflow: ['tv.workflow', 'Workflow'], schedule: ['tv.schedule', 'Schedule'],
+	task: ['tv.task', 'Task'], subagent: ['tv.subagent', 'Subagent'], browser: ['tv.browser', 'Browser'],
+	checklist: ['tv.checklist', 'Checklist'], focus: ['tv.focus', 'Focus'],
+};
+
+export type Translate = (key: string, params?: Record<string, unknown>) => string;
 
 export function relativize(p: string, cwd?: string, home?: string): string {
 	if (cwd && p.startsWith(cwd)) {
-		const rel = p.slice(cwd.length).replace(/^[/\\]+/, '');
+		const rel = p.slice(cwd.length).replace(LEAD_SLASH_RE, '');
 		return rel !== '' ? rel : p;
 	}
-	if (home && p.startsWith(home)) return '~' + p.slice(home.length);
-	return p;
+	return home && p.startsWith(home) ? '~' + p.slice(home.length) : p;
 }
 
 export function clip(s: string, max: number): string {
@@ -18,145 +31,94 @@ export function clip(s: string, max: number): string {
 }
 
 export function trimTrailingBlankLines(s: string): string {
-	return s.replace(/[\t ]*\r?\n[\t ]*(\r?\n[\t ]*)*$/, '\n');
+	return s.replace(TRAILING_BLANK_RE, '\n');
 }
 
-export function previewLine(model: MirrorCardModel, cwd?: string, home?: string): string | undefined {
-	if (model.kind === 'diff') {
-		const raw = model.path ?? 'file';
-		const rel = relativize(raw, cwd, home);
-		const display = rel.length > 40 ? '…' + rel.slice(-40) : rel;
-		return model.oldText != null ? `± ${display}` : `+ ${display}`;
-	}
-	const out = model.output;
-	if (out !== undefined && out !== '') {
-		const first = out.split('\n').find((l) => l.trim() !== '');
-		if (first !== undefined && first.trim() !== '') return first.trim().slice(0, 80);
+export function firstNonBlankLine(s: string, maxLen: number): string | undefined {
+	let start = 0;
+	while (start < s.length) {
+		const end = s.indexOf('\n', start);
+		const line = (end === -1 ? s.slice(start) : s.slice(start, end)).trim();
+		if (line !== '') return line.slice(0, maxLen);
+		if (end === -1) break;
+		start = end + 1;
 	}
 	return undefined;
 }
 
-export function cls(...names: Array<string | false | null | undefined>): string {
-	return names.filter((n): n is string => typeof n === 'string' && n !== '').join(' ');
+function countLines(s: string): number {
+	if (s === '') return 0;
+	let count = 1;
+	for (let i = s.indexOf('\n'); i !== -1; i = s.indexOf('\n', i + 1)) count++;
+	return count;
 }
 
-export type Translate = (key: string, params?: Record<string, unknown>) => string;
+export function previewLine(model: MirrorCardModel, cwd?: string, home?: string): string | undefined {
+	if (model.kind === 'diff') {
+		const rel = relativize(model.path ?? 'file', cwd, home);
+		const display = rel.length > 40 ? '…' + rel.slice(-40) : rel;
+		return (model.oldText != null ? '± ' : '+ ') + display;
+	}
+	return model.output ? firstNonBlankLine(model.output, 80) : undefined;
+}
 
-/**
- * Locale lookup with an English fallback: the mirror card renders through
- * host-provided `t` when the registration declares the namespace, but tests
- * and hosts without the seat call it bare. The old literals were mixed
- * 中文 and English as BOTH fallback and primary, so non-Chinese users saw
- * Chinese buttons on mirror cards.
- */
+export function cls(...names: Array<string | false | null | undefined>): string {
+	let out = '';
+	for (const n of names) if (typeof n === 'string' && n !== '') out = out ? out + ' ' + n : n;
+	return out;
+}
+
 export function tr(t: Translate | undefined, key: string, fallback: string, params?: Record<string, unknown>): string {
 	if (typeof t === 'function') {
 		try {
 			const v = t(key, params);
 			if (typeof v === 'string' && v !== '' && v !== key) return fillTemplate(v, params);
-		} catch {
-			// unbound namespace — fall through
-		}
+		} catch { /* fall through */ }
 	}
 	return params !== undefined ? fillTemplate(fallback, params) : fallback;
 }
 
 export function displayTitle(model: MirrorCardModel, t?: Translate): string {
-	switch (model.kind) {
-		case 'terminal':
-			return tr(t, 'tv.command', 'Command');
-		case 'diff':
-			return (model.tool === 'write_to_file' || model.tool === 'write_file' || model.tool === 'create_file') ? tr(t, 'tv.write', 'Write') : tr(t, 'tv.edit', 'Edit');
-		case 'read':
-			return tr(t, 'tv.read', 'Read');
-		case 'search':
-			return (model.tool === 'search_web' || model.tool === 'web_search') ? tr(t, 'tv.webSearch', 'Web Search') : tr(t, 'tv.search', 'Search');
-		case 'list':
-			return tr(t, 'tv.list', 'List');
-		case 'delete':
-			return tr(t, 'tv.delete', 'Delete');
-		case 'question':
-			return tr(t, 'tv.question', 'Question');
-		case 'image':
-			return tr(t, 'tv.image', 'Image');
-		case 'swarm':
-			return tr(t, 'tv.swarm', 'Swarm');
-		case 'workflow':
-			return tr(t, 'tv.workflow', 'Workflow');
-		case 'schedule':
-			return tr(t, 'tv.schedule', 'Schedule');
-		case 'task':
-			return tr(t, 'tv.task', 'Task');
-		case 'subagent':
-			return tr(t, 'tv.subagent', 'Subagent');
-		case 'browser':
-			return tr(t, 'tv.browser', 'Browser');
-		case 'checklist':
-			return tr(t, 'tv.checklist', 'Checklist');
-		case 'focus':
-			return tr(t, 'tv.focus', 'Focus');
-		default:
-			if (model.tool && model.tool !== 'agy_tool') {
-				return model.server ? `${model.server}: ${model.tool}` : model.tool.replace(/_/g, ' ');
-			}
-			return tr(t, 'tv.tool', 'Tool');
+	if (model.kind === 'diff') {
+		return (model.tool === 'write_to_file' || model.tool === 'write_file' || model.tool === 'create_file')
+			? tr(t, 'tv.write', 'Write') : tr(t, 'tv.edit', 'Edit');
 	}
+	if (model.kind === 'search') {
+		return (model.tool === 'search_web' || model.tool === 'web_search')
+			? tr(t, 'tv.webSearch', 'Web Search') : tr(t, 'tv.search', 'Search');
+	}
+	const entry = KIND_TITLES[model.kind];
+	if (entry) return tr(t, entry[0], entry[1]);
+	if (model.tool && model.tool !== 'agy_tool') {
+		return model.server ? `${model.server}: ${model.tool}` : model.tool.replace(UNDERSCORE_RE, ' ');
+	}
+	return tr(t, 'tv.tool', 'Tool');
 }
 
 export function displaySummary(model: MirrorCardModel, cwd?: string, home?: string, t?: Translate): string {
-	if (model.kind === 'checklist' && model.checklist && model.checklist.length > 0) {
+	const look = (k: string, fb: string, p?: Record<string, unknown>) => (t ? tr(t, k, fb, p) : translateOr(k, fb, p));
+	if (model.kind === 'checklist' && model.checklist?.length) {
 		const sum = summarizeChecklist(model.checklist);
-		const progress = t
-			? tr(t, 'tv.checklistProgress', '{done}/{total} steps', { done: sum.done, total: sum.total })
-			: translateOr('tv.checklistProgress', '{done}/{total} steps', { done: sum.done, total: sum.total });
+		const progress = look('tv.checklistProgress', '{done}/{total} steps', { done: sum.done, total: sum.total });
 		if (sum.activeTitle) return `${progress} · ${sum.activeTitle}`;
-		if (sum.inProgress > 1) {
-			const ip = t
-				? tr(t, 'tv.checklistInProgress', '{count} in progress', { count: sum.inProgress })
-				: translateOr('tv.checklistInProgress', '{count} in progress', { count: sum.inProgress });
-			return `${progress} · ${ip}`;
-		}
+		if (sum.inProgress > 1) return `${progress} · ${look('tv.checklistInProgress', '{count} in progress', { count: sum.inProgress })}`;
 		return progress;
 	}
-	if (model.kind === 'focus') {
-		return model.brief || model.title;
-	}
-	if (model.kind === 'terminal') {
-		return model.command ?? model.title;
-	}
-	if (model.kind === 'diff') {
-		const rawPath = model.path ?? 'file';
-		return relativize(rawPath, cwd, home);
-	}
-	if (model.kind === 'read') {
-		const rawPath = model.path ?? '';
-		return rawPath !== '' ? relativize(rawPath, cwd, home) : model.title;
-	}
-	if (model.kind === 'search') {
-		return model.title.replace(/^(Web search|Search)\s*/i, '') || model.title;
-	}
-	if (model.kind === 'list') {
-		return model.title.replace(/^List\s*(directory\s*)?/i, '') || model.title;
-	}
-	if (model.kind === 'question') {
-		return model.title;
-	}
-	if (model.kind === 'image') {
-		return model.prompt || model.title;
-	}
-	if (model.server && model.title.startsWith(`${model.server}: `)) {
-		return model.title.slice(model.server.length + 2);
-	}
+	if (model.kind === 'focus') return model.brief || model.title;
+	if (model.kind === 'terminal') return model.command ?? model.title;
+	if (model.kind === 'diff') return relativize(model.path ?? 'file', cwd, home);
+	if (model.kind === 'read') return model.path ? relativize(model.path, cwd, home) : model.title;
+	if (model.kind === 'search') return model.title.replace(SEARCH_PREFIX_RE, '') || model.title;
+	if (model.kind === 'list') return model.title.replace(LIST_PREFIX_RE, '') || model.title;
+	if (model.kind === 'image') return model.prompt || model.title;
+	if (model.server && model.title.startsWith(model.server + ': ')) return model.title.slice(model.server.length + 2);
 	return model.title;
 }
 
 export function diffStat(model: MirrorCardModel): string | null {
 	if (model.kind !== 'diff') return null;
-	const oldText = model.oldText ?? '';
-	const newText = model.newText ?? '';
-	const oldLines = oldText === '' ? 0 : oldText.split('\n').length;
-	const newLines = newText === '' ? 0 : newText.split('\n').length;
+	const oldLines = countLines(model.oldText ?? '');
+	const newLines = countLines(model.newText ?? '');
 	if (oldLines === 0 && newLines === 0) return null;
-	if (oldLines === 0) return `+${newLines}`;
-	return `+${newLines} -${oldLines}`;
+	return oldLines === 0 ? `+${newLines}` : `+${newLines} -${oldLines}`;
 }

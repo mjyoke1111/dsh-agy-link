@@ -1,0 +1,58 @@
+export const LOCALE_KEYS = [
+  'section.label', 'code.title', 'code.inspect', 'tv.command', 'tv.write', 'tv.edit', 'tv.read', 'tv.search', 'tv.webSearch', 'tv.list', 'tv.delete', 'tv.tool', 'tv.checklist', 'tv.focus', 'tv.checklistProgress', 'tv.checklistInProgress',
+  'tv.checklistSkipped', 'tv.checklistFailed', 'tv.noOutput', 'tv.noMatches', 'tv.noChanges', 'tv.emptyDir', 'tv.noDetail', 'tv.mirrorReloadSkipped', 'tv.hint.expandInspect', 'tv.hint.collapseInspect', 'tv.hint.expand', 'tv.hint.collapse', 'tv.diffMore',
+  'code.copy', 'code.copied', 'console.title', 'status.ready', 'status.needsAuth', 'status.loading', 'status.authRequired', 'status.cooldown', 'status.tosBanned', 'status.validationRequired', 'status.authReview', 'status.authReviewHint', 'account.setActive',
+  'account.settingActive', 'account.activeSet', 'account.activeSetFailed', 'account.reauth', 'account.reauthing', 'account.reauthTitle', 'status.proxy', 'status.inUse', 'account.predictedInUse', 'account.add', 'account.aliasDefault', 'account.defaultAlias',
+  'image.previewTitle', 'image.playTitle', 'file.openedInSystem', 'lightbox.zoomOut', 'lightbox.reset', 'lightbox.openWithApp', 'lightbox.reveal', 'lightbox.unavailableTitle', 'lightbox.unavailableHint', 'lightbox.revealAction', 'lightbox.revealed',
+  'lightbox.revealFailed', 'lightbox.revealFailedDetail', 'lightbox.openedInApp', 'lightbox.openFailed', 'lightbox.unknownError', 'lightbox.pathCopied', 'lightbox.hintClose', 'lightbox.hintZoom', 'lightbox.zoomInChip', 'lightbox.zoomOutChip',
+  'lightbox.openChip', 'lightbox.revealChip', 'lightbox.copyChip', 'lightbox.copiedChip', 'lightbox.closeChip', 'mermaid.viewDiagram', 'mermaid.toggle', 'question.inserted', 'account.proxyPlaceholder', 'account.aliasPlaceholder', 'account.removeTitle',
+  'aria.aliasInput', 'aria.proxyInput', 'aria.authCodeInput', 'aria.closeToast', 'account.details', 'account.collapse', 'account.expandOthers', 'account.collapseOthers', 'account.otherModels', 'account.expandModels', 'account.collapseModels', 'account.sync',
+  'account.syncing', 'account.syncTitle', 'account.models', 'account.clearCooldown', 'account.clearCooldownDone', 'account.collapsedCoolingHint', 'account.poolHeading', 'account.removed', 'plan.ultra', 'plan.pro', 'plan.free', 'plan.enterprise',
+  'quota.modelPaused', 'quota.fiveHour', 'quota.weekly', 'quota.refreshed', 'quota.refreshStarted', 'quota.windowReset', 'quota.windowResetStale', 'quota.unactivated', 'quota.refreshInProgress', 'quota.unavailableTitle', 'quota.unavailable.no_license',
+  'quota.unavailable.no_summary_access', 'quota.unavailable.no_summary_access_paid', 'quota.unavailable.validation_required', 'quota.unavailable.tos_violation', 'quota.verifyNow', 'quota.unavailable.auth', 'quota.unavailable.unreachable',
+  'quota.unavailable.partial', 'quota.unavailableSince', 'quota.paceSurplus', 'quota.paceFast', 'quota.paceOnTrack', 'quota.timeMarkerTitle', 'proxy.button', 'proxy.placeholder', 'proxy.save', 'proxy.saved', 'cancel', 'auth.openBrowser', 'auth.openingBrowser',
+  'auth.importToken', 'auth.importingToken', 'auth.tokenPlaceholder', 'auth.importSuccess', 'auth.importFailed', 'auth.browserTab', 'auth.tokenTab', 'auth.browserOpened', 'auth.browserManual', 'auth.startFailed', 'auth.networkHint', 'auth.activated',
+  'auth.failed', 'auth.added', 'auth.codeFailed', 'auth.exchanging', 'auth.waiting', 'auth.openManual', 'auth.pasteHint', 'auth.codePlaceholder', 'auth.activate', 'auth.activating', 'auth.code.browser_manual', 'auth.code.callback_failed',
+  'auth.code.no_active_flow', 'auth.code.invalid_code', 'auth.code.invalid_state', 'auth.code.exchange_failed', 'auth.code.primary_activated', 'auth.code.account_activated', 'auth.code.missing_code', 'auth.code.identity_mismatch',
+  'auth.code.identity_unverified', 'auth.code.request_failed', 'api.genericError', 'duration.day', 'duration.hour', 'duration.minute', 'duration.second', 'permission.label', 'permission.plan', 'permission.acceptEdits', 'permission.skip', 'effort.label',
+  'effort.auto', 'effort.low', 'effort.medium', 'effort.high', 'effort.xhigh', 'effort.max', 'pool.label', 'pool.sequential', 'pool.roundRobin', 'models.label', 'models.empty', 'models.deniedHint', 'models.hint', 'header.refreshQuota', 'header.refreshing',
+  'console.close', 'header.badgeTitle', 'header.badgeLoading', 'header.subagents', 'header.model', 'header.quotaStale', 'header.familyNoAccount', 'subagent.title', 'subagent.running', 'subagent.empty', 'subagent.triggerTitle', 'account.type.agy',
+  'account.loginType', 'account.dragHandle', 'account.moveUp', 'account.moveDown', 'account.reordered', 'account.collapseAll', 'account.expandAll', 'account.cardCollapse', 'account.cardExpand', 'account.draggingTarget', 'account.dragBanner',
+  'account.dragHint', 'account.enable', 'account.disable', 'account.enableTitle', 'account.disableTitle', 'account.enabledToast', 'account.disabledToast', 'status.duplicate', 'status.duplicateTitle', 'status.disabled', 'header.warmup', 'header.warmingUp',
+  'account.warmup', 'account.warmingUp', 'account.warmupTitle', 'warmup.success', 'warmup.allSuccess', 'warmup.skipped', 'warmup.started', 'warmup.alreadyRunning', 'warmup.progress', 'warmup.progressCurrent', 'warmup.lastRun', 'config.warmupWindows',
+  'config.warmupWindowsDesc', 'config.warmupWindowWeekly', 'config.warmupWindow5h', 'config.warmupWindowBoth', 'config.warmupModelsLabel', 'config.warmupModelsDesc', 'config.warmupModelsPlaceholder', 'config.warmupMaxProbes', 'config.warmupMaxProbesDesc',
+  'config.autoWarmup', 'config.autoWarmupDesc', 'config.autoTranslate', 'config.autoTranslateDesc', 'config.translateModel', 'config.translateModelDesc', 'config.translateModelAuto', 'config.translateEffort', 'config.translateEffortDesc',
+  'config.translateEffortAuto', 'config.image', 'config.imageDesc', 'config.imageModel', 'config.imageModelDesc', 'config.imageEffort', 'config.imageEffortDesc', 'config.imageCopy', 'config.imageCopied', 'config.imageCopyFailed', 'config.showHeaderBadge',
+  'config.showHeaderBadgeDesc', 'config.showTranslateAction', 'config.showTranslateActionDesc', 'config.showOrchestration', 'config.showOrchestrationDesc', 'config.nativeSubagents', 'config.nativeSubagentsDesc', 'config.translateDisplay',
+  'config.translateDisplayDesc', 'config.translateDisplayCard', 'config.translateDisplayReplace', 'config.poolWideCatalog', 'config.poolWideCatalogDesc', 'config.on', 'config.off', 'config.runtimeTitle', 'config.runtimeDesc', 'config.defaultEffort',
+  'config.defaultEffortDesc', 'config.permissionMode', 'config.permissionModeDesc', 'config.modeSkip', 'config.modeAuto', 'config.modeAcceptEdits', 'config.modePlan', 'config.sandbox', 'config.sandboxDesc', 'config.transport', 'config.transportDesc',
+  'config.transportCli', 'config.transportAcp', 'config.acpStats', 'config.acpStatsDraining', 'config.acpStatsStray', 'config.acpStatsHint', 'config.imageTool', 'config.imageToolDesc', 'config.syncCustomizations', 'config.syncCustomizationsDesc',
+  'config.backgroundWakeup', 'config.backgroundWakeupDesc', 'config.mcpBridge', 'config.mcpBridgeScope', 'config.mcpBridgeScopeDesc', 'config.mcpScopeAll', 'config.mcpScopeHostOnly', 'config.mcpBridgeDesc', 'config.agent', 'config.agentDesc',
+  'config.agentPlaceholder', 'config.save', 'config.clear', 'eco.heading', 'eco.desc', 'eco.expand', 'eco.collapse', 'eco.syncNow', 'eco.syncing', 'eco.synced', 'eco.syncFailed', 'eco.plugins', 'eco.mcp', 'eco.agents', 'eco.skills', 'eco.rules', 'eco.empty',
+  'eco.useAgent', 'eco.activeAgent', 'eco.pluginToggled', 'eco.toggleFailed', 'tsl.badge', 'tsl.plain', 'tsl.translate', 'tsl.actionTip', 'tsl.translating', 'tsl.done', 'tsl.pending', 'tsl.copy', 'tsl.copied', 'tsl.original', 'tsl.showOriginal',
+  'tsl.hideOriginal', 'tsl.showTranslation', 'tsl.failed', 'tsl.retry', 'tsl.empty', 'acp.reportBadge', 'acp.reportHint', 'acp.drainBadge', 'acp.resetBadge', 'acp.resetText', 'acp.drainText', 'acp.noticeHint', 'tsl.collapse', 'tsl.expand',
+  'config.orchestratorPlanner', 'config.orchestratorPlannerDesc', 'config.orchestratorExecutor', 'config.orchestratorExecutorDesc', 'config.orchestratorModelAuto', 'config.orchestratorPlannerModel', 'config.orchestratorPlannerEffort',
+  'config.orchestratorExecutorModel', 'config.orchestratorExecutorEffort', 'tab.accounts', 'tab.models', 'tab.features', 'tab.runtime', 'section.poolSchedule', 'section.warmupSettings', 'section.modelCatalog', 'section.thinkingOrchestrator',
+  'section.translation', 'section.imageGen', 'section.btw', 'section.uiDisplay', 'section.execution', 'section.ecosystem', 'config.btw', 'config.btwDesc', 'config.btwEnabled', 'config.btwEnabledDesc', 'config.btwInline', 'config.btwInlineDesc',
+  'config.slashCommandsEnabled', 'config.slashCommandsEnabledDesc', 'config.tslEnabled', 'config.tslEnabledDesc', 'config.commandLocale', 'config.commandLocaleDesc', 'config.commandLocaleAuto', 'config.btwModel', 'config.btwModelDesc', 'config.btwEffort',
+  'config.btwEffortDesc', 'btw.badge', 'btw.thinking', 'btw.streaming', 'btw.aborted', 'btw.failed', 'btw.toolsRunning', 'btw.toolsCalled', 'btw.emptyHint', 'btw.followUpPlaceholder', 'btw.newPlaceholder', 'btw.send', 'btw.newThread', 'btw.newThreadActive',
+  'btw.stop', 'btw.dismiss', 'btw.prev', 'btw.next', 'btw.escCancel', 'btw.escDismiss', 'btw.copy', 'btw.copied', 'btw.collapse', 'btw.expand', 'section.slashCommands', 'slash.directTitle', 'slash.directDesc', 'slash.directList', 'slash.metaTitle',
+  'slash.metaDesc', 'slash.metaList', 'config.builtInMediaPreviewOnly', 'config.builtInMediaPreviewOnlyDesc', 'lightbox.sidebarChip', 'lightbox.sidebarTitle', 'lightbox.downloadChip', 'lightbox.downloadTitle', 'lightbox.retryChip', 'lightbox.transcoding',
+  'lightbox.errAuth', 'lightbox.errForbidden', 'lightbox.errNotFound', 'lightbox.errServer', 'lightbox.errCodec', 'audio.downloadBtn', 'audio.sidebarBtn', 'file.remoteOpenBlocked', 'sidebarMedia.videoTitle', 'sidebarMedia.audioTitle',
+  'sidebarMedia.imageTitle', 'sidebarMedia.fullscreen', 'sidebarMedia.download', 'sidebarMedia.copyPath', 'sidebarMedia.openInApp', 'sidebarMedia.transcoding', 'sidebarMedia.retry', 'account.priorityTitle', 'config.mcpSchemaDoctor',
+  'config.mcpSchemaDoctorDesc', 'config.addDirs', 'config.addDirsDesc', 'config.addDirsPlaceholder', 'account.warmupQueued', 'account.warmupQueuedTitle', 'warmup.cardOk', 'warmup.cardSkipped', 'warmup.cardFailed', 'warmup.cardFailedWithError',
+  'image.previewChip', 'image.playChip', 'image.zoomHint', 'image.lightboxHint', 'audio.toggleTitle', 'audio.listenChip', 'audio.openBtn', 'embed.collapse', 'embed.expand', 'embed.source', 'file.openedInSidebar', 'file.openFailed', 'file.notFound',
+  'lightbox.zoomIn', 'lightbox.close', 'lightbox.loading', 'lightbox.copyPath', 'lightbox.copyImage', 'lightbox.copyImageChip', 'lightbox.imageCopied', 'lightbox.copyImageFailed', 'mermaid.viewSource', 'mermaid.parseFailed', 'compaction.contextCompacted',
+  'question.insert', 'question.recorded', 'decision.quickFill', 'decision.insertTooltip', 'decision.insertPayload', 'account.rename', 'account.renameTitle', 'account.renamePlaceholder', 'account.renamed', 'account.renameEmpty',
+] as const
+
+export type AgyLocaleKey = (typeof LOCALE_KEYS)[number]
+export type AgyDictionary = Record<AgyLocaleKey, string>
+
+export function buildLocale(packed: string, extra?: Partial<AgyDictionary>): AgyDictionary {
+  const values = packed.split('|')
+  const out = {} as Record<string, string>
+  for (let i = 0; i < values.length; i++) out[LOCALE_KEYS[i]!] = values[i]!
+  if (extra) Object.assign(out, extra)
+  return out as AgyDictionary
+}

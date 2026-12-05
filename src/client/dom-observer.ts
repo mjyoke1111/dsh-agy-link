@@ -1,9 +1,3 @@
-// Shared body-level MutationObserver for conversation DOM scanners.
-//
-// Instead of attaching 6 independent subtree observers on document.body (every
-// TanStack Virtualizer scroll frame waking 6 closures and scanning records), one
-// observer gates on isInteractionLocked() first and fans mutations out only
-// while the timeline is idle and unobstructed.
 import { isInteractionLocked } from './scroll-guard.ts';
 
 type MutationHandler = (mutations: readonly MutationRecord[]) => void;
@@ -14,43 +8,41 @@ let sharedObserver: MutationObserver | null = null;
 let observedBody: Element | null = null;
 let readyBound = false;
 
-function attachObserver(): void {
-	if (handlers.size === 0) return;
-	if (typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) return;
-	if (sharedObserver !== null && observedBody === document.body) return;
-	if (sharedObserver !== null) {
-		sharedObserver.disconnect();
-		sharedObserver = null;
-		observedBody = null;
+export function injectStyleOnce(id: string, css: string, update = false): void {
+	if (typeof document === 'undefined') return;
+	const existing = document.getElementById(id);
+	if (existing !== null) {
+		if (update && existing.textContent !== css) existing.textContent = css;
+		return;
 	}
+	const st = document.createElement('style');
+	st.id = id;
+	st.textContent = css;
+	(document.head ?? document.documentElement)?.appendChild(st);
+}
+
+function attachObserver(): void {
+	if (handlers.size === 0 || typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) return;
+	if (sharedObserver !== null && observedBody === document.body) return;
+	sharedObserver?.disconnect();
+	sharedObserver = null;
+	observedBody = null;
 	const observer = new MutationObserver((mutations) => {
 		if (isInteractionLocked()) return;
-		for (const fn of [...handlers]) {
-			try {
-				fn(mutations);
-			} catch {
-				// isolate individual scanner failures
-			}
-		}
+		for (const fn of [...handlers]) { try { fn(mutations); } catch {} }
 	});
 	try {
 		observer.observe(document.body, { childList: true, subtree: true });
 		sharedObserver = observer;
 		observedBody = document.body;
-	} catch {
-		// host without observable body
-	}
+	} catch {}
 }
 
 function unbindReady(): void {
 	if (!readyBound) return;
 	readyBound = false;
-	if (typeof document !== 'undefined') {
-		document.removeEventListener?.('DOMContentLoaded', flushReady);
-	}
-	if (typeof window !== 'undefined') {
-		window.removeEventListener?.('DOMContentLoaded', flushReady);
-	}
+	if (typeof document !== 'undefined') document.removeEventListener?.('DOMContentLoaded', flushReady);
+	if (typeof window !== 'undefined') window.removeEventListener?.('DOMContentLoaded', flushReady);
 }
 
 function flushReady(): void {
@@ -58,29 +50,17 @@ function flushReady(): void {
 	attachObserver();
 	for (const fn of [...pendingReady]) {
 		pendingReady.delete(fn);
-		if (handlers.size === 0) continue;
-		try {
-			fn();
-		} catch {
-			// isolate individual ready hook failures
-		}
+		if (handlers.size > 0) try { fn(); } catch {}
 	}
 }
 
 function bindReady(): void {
 	if (readyBound) return;
 	readyBound = true;
-	// Listen on both document and window so real browsers and jsdom tests that
-	// dispatch DOMContentLoaded on either target both flush once cleanly.
-	if (typeof document !== 'undefined') {
-		document.addEventListener?.('DOMContentLoaded', flushReady, { once: true });
-	}
-	if (typeof window !== 'undefined') {
-		window.addEventListener?.('DOMContentLoaded', flushReady, { once: true });
-	}
+	if (typeof document !== 'undefined') document.addEventListener?.('DOMContentLoaded', flushReady, { once: true });
+	if (typeof window !== 'undefined') window.addEventListener?.('DOMContentLoaded', flushReady, { once: true });
 }
 
-/** Subscribe to shared document.body childList+subtree mutations. */
 export function observeBodyMutations(
 	handler: MutationHandler,
 	onReady?: () => void,
@@ -97,33 +77,23 @@ export function observeBodyMutations(
 		bindReady();
 	} else {
 		attachObserver();
-		if (readyHook !== null) {
-			const run = readyHook;
-			readyHook = null;
-			run();
-		}
+		if (readyHook !== null) { const run = readyHook; readyHook = null; run(); }
 	}
 
 	return () => {
 		if (disposed) return;
 		disposed = true;
 		handlers.delete(handler);
-		if (readyHook !== null) {
-			pendingReady.delete(readyHook);
-			readyHook = null;
-		}
+		if (readyHook !== null) { pendingReady.delete(readyHook); readyHook = null; }
 		if (handlers.size === 0) {
 			unbindReady();
-			if (sharedObserver !== null) {
-				sharedObserver.disconnect();
-				sharedObserver = null;
-				observedBody = null;
-			}
+			sharedObserver?.disconnect();
+			sharedObserver = null;
+			observedBody = null;
 		}
 	};
 }
 
-/** Test seam: number of active document.body MutationObservers (0 or 1). */
 export function activeBodyObserverCountForTest(): number {
 	return sharedObserver === null ? 0 : 1;
 }
