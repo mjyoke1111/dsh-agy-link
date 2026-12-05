@@ -1,13 +1,7 @@
 import { isEffortId } from '../../../common/reasoning.ts'
 import { MIN_WARMUP_INTERVAL_HOURS } from '../../../common/timeouts.ts'
 import type { HostServices } from '../../../host/services.ts'
-import { runRoute, sendJson, readBody, methodOf, type RawRes, type RouteRegistrar } from '../respond.ts'
-
-const PERMISSION_MODES = new Set(['skip', 'auto', 'plan', 'accept-edits'])
-const TRANSPORTS = new Set(['cli', 'acp'])
-const WARMUP_WINDOWS = new Set(['weekly', '5h', 'both'])
-const TRANSLATE_DISPLAYS = new Set(['card', 'replace'])
-const COMMAND_LOCALES = new Set(['auto', 'en', 'zh', 'es', 'pt-BR', 'ja', 'ko', 'fr', 'de', 'ru', 'hi', 'bn', 'ar'])
+import { postJson, sendJson, strField, type RouteRegistrar } from '../respond.ts'
 
 const BOOLEAN_KEYS = new Set([
   'enabled', 'sandbox', 'askTool', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup',
@@ -17,26 +11,19 @@ const BOOLEAN_KEYS = new Set([
   'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
   'reapStrayAcp', 'agyReaper', 'mcpUseHostToolPolicy',
 ])
-
 const STRING_KEYS = new Set([
   'agent', 'defaultModel', 'workspaceRoot', 'warmupTimezone',
   'orchestratorPlannerModel', 'orchestratorExecutorModel',
   'translateModel', 'translateTargetLanguage',
   'imageModel', 'imageOutputDir', 'btwModel', 'printTimeout', 'cloudCodeUrl',
 ])
-
 const EFFORT_KEYS = new Set([
   'defaultEffort', 'orchestratorPlannerEffort', 'orchestratorExecutorEffort',
   'translateEffort', 'imageEffort', 'btwEffort',
 ])
-
 const STRING_ARRAY_LABELS: Record<string, string> = {
-  hiddenModels: 'model ids',
-  selectedModels: 'model ids',
-  warmupModels: 'model names',
-  addDirs: 'directory paths',
+  hiddenModels: 'model ids', selectedModels: 'model ids', warmupModels: 'model names', addDirs: 'directory paths',
 }
-
 const INT_BOUNDS: Record<string, [number, number, string]> = {
   mcpAlwaysLoadMaxBytes: [0, 100_000, 'mcpAlwaysLoadMaxBytes must be an integer between 0 and 100000 (0 = disabled)'],
   promptMaxBytes: [16_000, 192_000, 'promptMaxBytes must be a whole number of bytes between 16000 and 192000'],
@@ -49,58 +36,52 @@ const INT_BOUNDS: Record<string, [number, number, string]> = {
   printTimeoutMs: [60_000, 24 * 3_600_000, 'printTimeoutMs must be an integer between 60000 and 86400000'],
   agyIdleKillMs: [0, 24 * 3_600_000, 'agyIdleKillMs must be an integer between 0 and 86400000 (0 disables the idle reap)'],
 }
+const ENUM_CHECKS: Record<string, [Set<string>, string]> = {
+  permissionMode: [new Set(['skip', 'auto', 'plan', 'accept-edits']), 'permissionMode must be skip, auto, plan, or accept-edits'],
+  mcpBridgeScope: [new Set(['all', 'host-only']), 'mcpBridgeScope must be all or host-only'],
+  mcpConfigScope: [new Set(['global', 'workspace', 'both', 'acp']), 'mcpConfigScope must be global, workspace, both, or acp'],
+  transport: [new Set(['cli', 'acp']), 'transport must be cli or acp'],
+  translateDisplay: [new Set(['card', 'replace']), 'translateDisplay must be card or replace'],
+  commandLocale: [new Set(['auto', 'en', 'zh', 'es', 'pt-BR', 'ja', 'ko', 'fr', 'de', 'ru', 'hi', 'bn', 'ar']), 'commandLocale must be auto or a supported locale (en, zh, es, pt-BR, ja, ko, fr, de, ru, hi, bn, ar)'],
+  warmupWindows: [new Set(['weekly', '5h', 'both']), 'warmupWindows must be weekly, 5h, or both'],
+}
+const ALLOWED_KEYS = new Set([
+  ...BOOLEAN_KEYS, ...STRING_KEYS, ...EFFORT_KEYS,
+  ...Object.keys(STRING_ARRAY_LABELS), ...Object.keys(INT_BOUNDS), ...Object.keys(ENUM_CHECKS),
+  'warmupDailyTime', 'warmupIntervalHours', 'warmupMaxProbesPerRun', 'quotaPollIntervalMs', 'agySettings',
+])
+const PICKER_KEYS = new Set(['hiddenModels', 'selectedModels', 'poolWideCatalog', 'showOrchestration', 'enabled'])
 
 export function validateConfigValue(key: string, value: unknown): string | null {
   if (key in STRING_ARRAY_LABELS) {
-    if (!Array.isArray(value) || !value.every((x) => typeof x === 'string')) {
-      return `${key} must be an array of ${STRING_ARRAY_LABELS[key]}`
-    }
-    if (key === 'addDirs' && value.some((x) => /[\r\n\0]/.test(x))) {
-      return 'addDirs entries must not contain control characters'
-    }
-    return null
+    if (!Array.isArray(value) || !value.every((x) => typeof x === 'string')) return `${key} must be an array of ${STRING_ARRAY_LABELS[key]}`
+    return key === 'addDirs' && value.some((x) => /[\r\n\0]/.test(x)) ? 'addDirs entries must not contain control characters' : null
   }
   if (BOOLEAN_KEYS.has(key)) return typeof value === 'boolean' ? null : `${key} must be a boolean`
   if (STRING_KEYS.has(key)) {
     if (typeof value !== 'string') return `${key} must be a string`
-    if (/[\r\n\0]/.test(value)) return `${key} must not contain control characters`
-    return null
+    return /[\r\n\0]/.test(value) ? `${key} must not contain control characters` : null
   }
   if (EFFORT_KEYS.has(key)) {
     if (typeof value !== 'string') return `${key} must be a string`
     const trimmed = value.trim().toLowerCase()
-    if (trimmed !== '' && !isEffortId(trimmed)) return `${key} must be empty or a valid reasoning effort`
-    return null
+    return trimmed !== '' && !isEffortId(trimmed) ? `${key} must be empty or a valid reasoning effort` : null
   }
   if (key in INT_BOUNDS) {
     const [min, max, msg] = INT_BOUNDS[key]!
     return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? null : msg
   }
-  if (key === 'permissionMode') {
-    return typeof value === 'string' && PERMISSION_MODES.has(value)
-      ? null
-      : 'permissionMode must be skip, auto, plan, or accept-edits'
+  if (key in ENUM_CHECKS) {
+    const [set, msg] = ENUM_CHECKS[key]!
+    return typeof value === 'string' && set.has(value) ? null : msg
   }
-  if (key === 'mcpBridgeScope') return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
-  if (key === 'mcpConfigScope') return value === 'global' || value === 'workspace' || value === 'both' || value === 'acp' ? null : 'mcpConfigScope must be global, workspace, both, or acp'
-  if (key === 'transport') return typeof value === 'string' && TRANSPORTS.has(value) ? null : 'transport must be cli or acp'
-  if (key === 'translateDisplay') return typeof value === 'string' && TRANSLATE_DISPLAYS.has(value) ? null : 'translateDisplay must be card or replace'
-  if (key === 'commandLocale') return typeof value === 'string' && COMMAND_LOCALES.has(value) ? null : 'commandLocale must be auto or a supported locale (en, zh, es, pt-BR, ja, ko, fr, de, ru, hi, bn, ar)'
-  if (key === 'warmupWindows') return typeof value === 'string' && WARMUP_WINDOWS.has(value) ? null : 'warmupWindows must be weekly, 5h, or both'
-  if (key === 'warmupDailyTime') {
-    return typeof value === 'string' && (value === '' || /^\d{1,2}:\d{2}$/.test(value.trim())) ? null : 'warmupDailyTime must be HH:MM or empty'
-  }
+  if (key === 'warmupDailyTime') return typeof value === 'string' && (value === '' || /^\d{1,2}:\d{2}$/.test(value.trim())) ? null : 'warmupDailyTime must be HH:MM or empty'
   if (key === 'warmupIntervalHours') {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 168) return 'warmupIntervalHours must be a number between 0 and 168'
-    if (value > 0 && value < MIN_WARMUP_INTERVAL_HOURS) return `warmupIntervalHours must be 0 (off) or at least ${MIN_WARMUP_INTERVAL_HOURS}`
-    return null
+    return value > 0 && value < MIN_WARMUP_INTERVAL_HOURS ? `warmupIntervalHours must be 0 (off) or at least ${MIN_WARMUP_INTERVAL_HOURS}` : null
   }
-  if (key === 'warmupMaxProbesPerRun') {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 200 ? null : 'warmupMaxProbesPerRun must be a number between 0 and 200 (0 = unlimited)'
-  }
-  if (key === 'quotaPollIntervalMs') {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 60_000 ? null : 'quotaPollIntervalMs must be a number of milliseconds >= 60000'
-  }
+  if (key === 'warmupMaxProbesPerRun') return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 200 ? null : 'warmupMaxProbesPerRun must be a number between 0 and 200 (0 = unlimited)'
+  if (key === 'quotaPollIntervalMs') return typeof value === 'number' && Number.isFinite(value) && value >= 60_000 ? null : 'quotaPollIntervalMs must be a number of milliseconds >= 60000'
   if (key === 'agySettings') {
     if (typeof value !== 'string') return 'agySettings must be a string'
     const trimmed = value.trim()
@@ -108,64 +89,22 @@ export function validateConfigValue(key: string, value: unknown): string | null 
       try {
         const parsed = JSON.parse(trimmed)
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'agySettings JSON must be a plain object'
-      } catch {
-        return 'agySettings inline JSON is invalid'
-      }
+      } catch { return 'agySettings inline JSON is invalid' }
     }
-    return null
   }
   return null
 }
 
-function handleConfig(services: HostServices, req: unknown, res: unknown): void {
-  const { setOverride, notifyPicker, onConfigWritten } = services
-      runRoute(res, async () => {
-        if (methodOf(req) !== 'POST') {
-          sendJson(res as RawRes, 405, { error: 'POST only' })
-          return
-        }
-        const body = await readBody(req)
-        const key = typeof body.key === 'string' ? body.key : ''
-        const allowed = [
-          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpSchemaDoctor', 'mcpBridgeScope', 'mcpConfigScope', 'mcpUseHostToolPolicy', 'mcpAlwaysLoadMaxBytes', 'btwEnabled', 'btwInline', 'slashCommandsEnabled', 'tslEnabled', 'commandLocale',
-          'cloakSystemPrompt', 'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace',
-          'defaultModel', 'defaultEffort',
-          'orchestratorPlannerModel', 'orchestratorPlannerEffort', 'orchestratorExecutorModel', 'orchestratorExecutorEffort',
-          'askTool', 'workspaceRoot', 'addDirs', 'hiddenModels',
-          'autoWarmup', 'warmupModels', 'warmupWindows', 'warmupDailyTime', 'warmupTimezone', 'warmupIntervalHours', 'warmupMaxProbesPerRun',
-          'autoTranslate', 'translateDisplay', 'translateModel', 'translateEffort', 'translateTargetLanguage', 'translateMaxChars', 'translateSkipSameModel', 'translateBindConversation', 'translateMinIntervalMs',
-          'imageModel', 'imageEffort', 'imageTimeoutMs', 'imageMaxBytes', 'imageOutputDir', 'imageRetries',
-          'btwModel', 'btwEffort',
-          'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',
-          'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'scheduleReleaseSeconds', 'reapStrayAcp',
-          'printTimeout', 'printTimeoutMs', 'agyIdleKillMs', 'agyReaper', 'cloudCodeUrl',
-        ]
-        if (!allowed.includes(key)) {
-          sendJson(res as RawRes, 400, { error: 'key not settable' })
-          return
-        }
-        const validationError = validateConfigValue(key, body.value)
-        if (validationError !== null) {
-          sendJson(res as RawRes, 400, { error: validationError })
-          return
-        }
-        setOverride(key, body.value)
-        onConfigWritten(key, body.value)
-        // Keys that affect the model/effort catalog shown in DSH's picker must
-        // invalidate the host snapshot immediately so changes take effect without restart.
-        if (
-          key === 'hiddenModels'
-          || key === 'selectedModels'
-          || key === 'poolWideCatalog'
-          || key === 'showOrchestration'
-          || key === 'enabled'
-        ) {
-          notifyPicker()
-        }
-        sendJson(res as RawRes, 200, { ok: true, key, value: body.value })
-      })
-}
-
 export function register(reg: RouteRegistrar, services: HostServices): void {
-  reg({ kind: 'exact', path: '/plugins/agy-link/config', handler: (req, res) => handleConfig(services, req, res) })
+  const { setOverride, notifyPicker, onConfigWritten } = services
+  reg({ kind: 'exact', path: '/plugins/agy-link/config', handler: (req, res) => postJson(req, res, (body, raw) => {
+    const key = strField(body, 'key')
+    if (!ALLOWED_KEYS.has(key)) { sendJson(raw, 400, { error: 'key not settable' }); return }
+    const validationError = validateConfigValue(key, body.value)
+    if (validationError !== null) { sendJson(raw, 400, { error: validationError }); return }
+    setOverride(key, body.value)
+    onConfigWritten(key, body.value)
+    if (PICKER_KEYS.has(key)) notifyPicker()
+    sendJson(raw, 200, { ok: true, key, value: body.value })
+  }) })
 }

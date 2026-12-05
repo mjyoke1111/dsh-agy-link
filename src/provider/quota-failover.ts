@@ -1,15 +1,6 @@
-// Live mid-run quota exhaustion detection and account failover coordinator.
-// Keeps subagent/tool 429 handling pure and compact outside attempt.ts.
 import {
-  extractQuotaErrorModel,
-  isImageModelId,
-  isModelScopedQuotaFailure,
-  isModelScopedQuotaTool,
-  isTransientBurstRateLimit,
-  looksLikeHardRateLimit,
-  looksLikeTosViolation,
-  parseResetDurationMs,
-  type AgyEvent,
+  extractQuotaErrorModel, isImageModelId, isModelScopedQuotaFailure, isModelScopedQuotaTool,
+  isTransientBurstRateLimit, looksLikeHardRateLimit, looksLikeTosViolation, parseResetDurationMs, type AgyEvent,
 } from '../common/types.ts'
 import { PREFERRED_IMAGE_QUOTA_MODEL } from '../common/model-lineup.ts'
 import { modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
@@ -18,77 +9,13 @@ import { unwrapMcpTool } from '../host/mirror-tool.ts'
 import type { SubagentQuotaExhaustedInfo } from '../features/subagent/tracker.ts'
 
 export interface LiveQuotaFailoverState {
-  family: ModelFamily
-  crossFamily: boolean
-  errorText: string
-  rawErrorText: string
-  resetTime?: string
-  cooledInLive: boolean
-  /** The refusal was scoped to one model, so no family cooldown may be written. */
-  modelScoped?: boolean
-}
-
-const DIRECT_QUOTA_TOOLS = new Set(['generate_image', 'invoke_subagent', 'swarm', 'run_workflow'])
-
-/**
- * Inspect one completed/failed tool step for an authoritative hard quota error
- * emitted directly by agy's image-generation or subagent delegation tool.
- */
-export function isDirectToolQuotaExhausted(ev: AgyEvent): { toolName: string; errorText: string; modelScoped: boolean } | null {
-  if (ev.kind !== 'step' || ev.stepKind !== 'tool' || !ev.tool) return null
-  if (ev.state !== 'ERROR' && !ev.tool.error) return null
-  const unwrapped = unwrapMcpTool(ev.tool.name, ev.tool.args)
-  if (!DIRECT_QUOTA_TOOLS.has(unwrapped.tool)) return null
-  const err = [
-    ev.tool.error,
-    typeof ev.tool.output === 'string' ? ev.tool.output : '',
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .trim()
-  if (err === '') return null
-  if (!looksLikeHardRateLimit(err) || isTransientBurstRateLimit(err) || looksLikeTosViolation(err)) {
-    return null
-  }
-  // A model-scoped refusal (image model, one model's own quota) still rotates
-  // to another account so the image can be produced, but the caller must NOT
-  // cool the whole text family for it.
-  const modelScoped = isModelScopedQuotaTool(unwrapped.tool) || isModelScopedQuotaFailure(err)
-  return { toolName: unwrapped.tool, errorText: err, modelScoped }
-}
-
-/**
- * Find an alternative healthy account that can serve BOTH the current turn's
- * `(inputFamily, activeModel)` and (if different) the exhausted `exhaustedFamily`.
- */
-export function findAlternativeAccount(
-  pool: AccountPoolManager,
-  currentAccountId: string,
-  inputFamily: ModelFamily,
-  activeModel: string,
-  exhaustedFamily: ModelFamily,
-): ManagedAccount | undefined {
-  const now = Date.now()
-  return pool.getAccounts().find((alt) => {
-    if (alt.id === currentAccountId) return false
-    const mainOk = typeof pool.isAccountEligibleForModel === 'function'
-      ? pool.isAccountEligibleForModel(alt, inputFamily, activeModel, now)
-      : pool.isAccountEligible(alt, inputFamily, now)
-    if (!mainOk) return false
-    if (exhaustedFamily !== inputFamily && !pool.isAccountEligible(alt, exhaustedFamily, now)) {
-      return false
-    }
-    return true
-  })
+  family: ModelFamily; crossFamily: boolean; errorText: string; rawErrorText: string
+  resetTime?: string; cooledInLive: boolean; modelScoped?: boolean
 }
 
 export interface LiveQuotaContext {
-  pool?: AccountPoolManager
-  account?: ManagedAccount
-  inputFamily: ModelFamily
-  activeModel: string
-  emitNotice: (stepKey: string, text: string) => void
-  onTriggerKill: () => void
+  pool?: AccountPoolManager; account?: ManagedAccount; inputFamily: ModelFamily
+  activeModel: string; emitNotice: (stepKey: string, text: string) => void; onTriggerKill: () => void
 }
 
 export interface LiveQuotaController {
@@ -97,41 +24,53 @@ export interface LiveQuotaController {
   cooledFamilies: () => ReadonlySet<ModelFamily>
 }
 
+const DIRECT_QUOTA_TOOLS = new Set(['generate_image', 'invoke_subagent', 'swarm', 'run_workflow'])
+
+export function isDirectToolQuotaExhausted(ev: AgyEvent): { toolName: string; errorText: string; modelScoped: boolean } | null {
+  if (ev.kind !== 'step' || ev.stepKind !== 'tool' || !ev.tool || (ev.state !== 'ERROR' && !ev.tool.error)) return null
+  const { tool } = unwrapMcpTool(ev.tool.name, ev.tool.args)
+  if (!DIRECT_QUOTA_TOOLS.has(tool)) return null
+  const err = [ev.tool.error, typeof ev.tool.output === 'string' ? ev.tool.output : ''].filter(Boolean).join(' ').trim()
+  if (!err || !looksLikeHardRateLimit(err) || isTransientBurstRateLimit(err) || looksLikeTosViolation(err)) return null
+  return { toolName: tool, errorText: err, modelScoped: isModelScopedQuotaTool(tool) || isModelScopedQuotaFailure(err) }
+}
+
+export function findAlternativeAccount(
+  pool: AccountPoolManager, currentAccountId: string, inputFamily: ModelFamily, activeModel: string, exhaustedFamily: ModelFamily,
+): ManagedAccount | undefined {
+  const now = Date.now()
+  return pool.getAccounts().find((alt) => {
+    if (alt.id === currentAccountId) return false
+    const mainOk = typeof pool.isAccountEligibleForModel === 'function'
+      ? pool.isAccountEligibleForModel(alt, inputFamily, activeModel, now) : pool.isAccountEligible(alt, inputFamily, now)
+    return mainOk && (exhaustedFamily === inputFamily || pool.isAccountEligible(alt, exhaustedFamily, now))
+  })
+}
+
 export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaController {
-  const cooled = new Set<ModelFamily>()
-  const cooledModels = new Set<string>()
-  let state: LiveQuotaFailoverState | null = null
-  let triggeredKill = false
+  const cooled = new Set<ModelFamily>(), cooledModels = new Set<string>()
+  let state: LiveQuotaFailoverState | null = null, triggeredKill = false
 
   const handleQuotaExhausted = (info: SubagentQuotaExhaustedInfo): void => {
     const raw = info.errorText.trim()
-    if (raw === '' || isTransientBurstRateLimit(raw) || looksLikeTosViolation(raw)) return
+    if (!raw || isTransientBurstRateLimit(raw) || looksLikeTosViolation(raw)) return
     const detectedModel = info.model ?? extractQuotaErrorModel(raw)
     const modelScoped = info.modelScoped === true || isModelScopedQuotaFailure(raw) || isImageModelId(detectedModel)
     const modelFam = detectedModel ? modelFamilyOf(detectedModel) : undefined
     const targetFamily: ModelFamily = modelFam && modelFam !== 'unknown' ? modelFam : ctx.inputFamily
     const resetMs = info.resetMs ?? parseResetDurationMs(raw)
     const resetTime = resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined
+    const accTag = ctx.account?.id ?? 'none'
 
     if (modelScoped) {
-      // One model's own bucket ran out. Never pollute family `cooled` and never
-      // cancel/rotate the session — repeated model-scoped 429s in the same turn
-      // must stay strictly scoped to that model.
-      const bucket = detectedModel ?? info.model ?? ''
-      const key = bucket || 'model'
+      const bucket = detectedModel ?? info.model ?? '', key = bucket || 'model'
       if (!cooledModels.has(key)) {
         cooledModels.add(key)
-        if (ctx.account && ctx.pool && bucket !== '') {
-          ctx.pool.recordModelFailure(ctx.account.id, bucket, raw, resetTime)
-        }
-        ctx.emitNotice(
-          `live-quota-model-${ctx.account?.id ?? 'none'}-${key}`,
-          `[agy] Quota exhausted for ${bucket || 'the current model'}; pausing only this model — other models and accounts are unaffected.\n`,
-        )
+        if (ctx.account && ctx.pool && bucket) ctx.pool.recordModelFailure(ctx.account.id, bucket, raw, resetTime)
+        ctx.emitNotice(`live-quota-model-${accTag}-${key}`, `[agy] Quota exhausted for ${bucket || 'the current model'}; pausing only this model — other models and accounts are unaffected.\n`)
       }
       return
     }
-
     let cooledNow = false
     if (ctx.account && ctx.pool && !cooled.has(targetFamily)) {
       cooled.add(targetFamily)
@@ -140,119 +79,66 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
       ctx.pool.recordFailure(ctx.account.id, targetFamily, raw, resetTime)
       cooledNow = true
     }
-
-    const cooledInLive = modelScoped ? false : (cooledNow || cooled.has(targetFamily))
-    const alt = ctx.account && ctx.pool
-      ? findAlternativeAccount(ctx.pool, ctx.account.id, ctx.inputFamily, ctx.activeModel, targetFamily)
-      : undefined
+    const cooledInLive = cooledNow || cooled.has(targetFamily)
+    const alt = ctx.account && ctx.pool ? findAlternativeAccount(ctx.pool, ctx.account.id, ctx.inputFamily, ctx.activeModel, targetFamily) : undefined
     const isParentLoop = info.source === 'parent-retry-loop'
     const subject = isParentLoop ? 'Main session' : (info.role ? `Subagent (${info.role})` : 'Subagent/tool')
 
-    if (alt && !triggeredKill) {
+    if ((alt || isParentLoop) && !triggeredKill) {
       triggeredKill = true
       state = {
-        family: targetFamily,
-        crossFamily: targetFamily !== ctx.inputFamily,
-        errorText: raw.slice(0, 300),
-        rawErrorText: raw,
-        ...(resetTime === undefined ? {} : { resetTime }),
-        cooledInLive,
-        ...(modelScoped ? { modelScoped: true } : {}),
+        family: targetFamily, crossFamily: Boolean(alt && targetFamily !== ctx.inputFamily),
+        errorText: raw.slice(0, 300), rawErrorText: raw, cooledInLive,
+        ...(resetTime !== undefined ? { resetTime } : {}),
       }
       ctx.emitNotice(
-        `live-quota-switch-${ctx.account?.id ?? 'none'}-${targetFamily}`,
-        `[agy] ${subject} quota exhausted; automatically switching to available account ${alt.alias || alt.id}...\n`,
-      )
-      ctx.onTriggerKill()
-    } else if (!alt && isParentLoop && !triggeredKill) {
-      triggeredKill = true
-      state = {
-        family: targetFamily,
-        crossFamily: false,
-        errorText: raw.slice(0, 300),
-        rawErrorText: raw,
-        ...(resetTime === undefined ? {} : { resetTime }),
-        cooledInLive,
-        ...(modelScoped ? { modelScoped: true } : {}),
-      }
-      ctx.emitNotice(
-        `live-quota-loop-${ctx.account?.id ?? 'none'}-${targetFamily}`,
-        `[agy] ${subject} repeatedly hit hard quota limits with no other available accounts; stopping retries early.\n`,
+        alt ? `live-quota-switch-${accTag}-${targetFamily}` : `live-quota-loop-${accTag}-${targetFamily}`,
+        alt ? `[agy] ${subject} quota exhausted; automatically switching to available account ${alt.alias || alt.id}...\n`
+          : `[agy] ${subject} repeatedly hit hard quota limits with no other available accounts; stopping retries early.\n`,
       )
       ctx.onTriggerKill()
     } else if (!alt) {
-      ctx.emitNotice(
-        `live-quota-none-${ctx.account?.id ?? 'none'}-${targetFamily}`,
-        `[agy] ${subject} quota exhausted; no other available accounts to switch to.\n`,
-      )
+      ctx.emitNotice(`live-quota-none-${accTag}-${targetFamily}`, `[agy] ${subject} quota exhausted; no other available accounts to switch to.\n`)
     }
   }
-
-  return {
-    handleQuotaExhausted,
-    failoverState: () => state,
-    cooledFamilies: () => cooled,
-  }
+  return { handleQuotaExhausted, failoverState: () => state, cooledFamilies: () => cooled }
 }
 
 export function reportDirectToolQuota(quotaCtrl: LiveQuotaController | null, ev: AgyEvent): void {
   if (!quotaCtrl) return
   const direct = isDirectToolQuotaExhausted(ev)
   if (!direct) return
-  // A generate_image 429 always belongs to the image model's bucket even when
-  // the error text omits the model id: the tool name is the proof.
-  const m = extractQuotaErrorModel(direct.errorText)
-    ?? (direct.toolName === 'generate_image' ? PREFERRED_IMAGE_QUOTA_MODEL : undefined)
+  const m = extractQuotaErrorModel(direct.errorText) ?? (direct.toolName === 'generate_image' ? PREFERRED_IMAGE_QUOTA_MODEL : undefined)
   const r = parseResetDurationMs(direct.errorText)
   quotaCtrl.handleQuotaExhausted({
-    source: 'tool-step',
-    errorText: direct.errorText,
+    source: 'tool-step', errorText: direct.errorText,
     ...(direct.modelScoped ? { modelScoped: true } : {}),
-    ...(m ? { model: m } : {}),
-    ...(r !== undefined ? { resetMs: r } : {}),
+    ...(m ? { model: m } : {}), ...(r !== undefined ? { resetMs: r } : {}),
   })
 }
 
 export function poolQuotaHopsFor(pool: AccountPoolManager | undefined): number {
-  if (!pool) return 0
-  return Math.min(Math.max(0, pool.getAccounts().filter((a) => a.enabled).length - 1), 16)
+  return pool ? Math.min(Math.max(0, pool.getAccounts().filter((a) => a.enabled).length - 1), 16) : 0
 }
 
 export function createPoolQuotaHooks(pool: AccountPoolManager) {
   return {
     poolQuotaHops: (): number => poolQuotaHopsFor(pool),
-    onQuotaExhausted: (
-      accountId: string | undefined,
-      model: string,
-      errorText: string,
-      quotaModel?: string,
-    ): boolean => {
+    onQuotaExhausted: (accountId: string | undefined, model: string, errorText: string, quotaModel?: string): boolean => {
       const errModel = extractQuotaErrorModel(errorText) || model
-      const errFam = modelFamilyOf(errModel)
-      const mainFam = modelFamilyOf(model)
+      const errFam = modelFamilyOf(errModel), mainFam = modelFamilyOf(model)
       const targetFam = errFam !== 'unknown' ? errFam : mainFam
       const resetMs = parseResetDurationMs(errorText)
       const resetTime = resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined
-      // The caller telling us which bucket ran out (image model) is authoritative:
-      // it means "do NOT cool the family, only that model".
-      const bucketModel = (quotaModel ?? '').trim() || errModel
-      const modelScoped =
-        (quotaModel !== undefined && quotaModel.trim() !== '') ||
-        isModelScopedQuotaFailure(errorText) ||
-        isImageModelId(errModel)
+      const trimmedQuotaModel = (quotaModel ?? '').trim()
+      const modelScoped = trimmedQuotaModel !== '' || isModelScopedQuotaFailure(errorText) || isImageModelId(errModel)
       if (accountId) {
-        if (modelScoped) pool.recordModelFailure(accountId, bucketModel, errorText, resetTime)
+        if (modelScoped) pool.recordModelFailure(accountId, trimmedQuotaModel || errModel, errorText, resetTime)
         else pool.recordFailure(accountId, targetFam, errorText, resetTime)
-        if (targetFam !== mainFam) {
-          pool.advanceAccount(accountId, mainFam, model)
-        }
+        if (targetFam !== mainFam) pool.advanceAccount(accountId, mainFam, model)
       }
-      // Non-mutating: availability for the NEXT attempt, without stealing the
-      // family's sticky account from a concurrent chat turn.
       return pool.findAccount(mainFam, model, quotaModel) !== null
     },
-    onModelSuccess: (accountId: string, quotaModel: string): void => {
-      pool.recordModelSuccess(accountId, quotaModel)
-    },
+    onModelSuccess: (accountId: string, quotaModel: string): void => { pool.recordModelSuccess(accountId, quotaModel) },
   }
 }

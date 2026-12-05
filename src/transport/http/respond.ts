@@ -1,57 +1,33 @@
-// Shared HTTP primitives for the plugin's /plugins/agy-link/* surface.
-// Moved verbatim out of apply(): the bounded strict-body reader, the JSON
-// writer and the small request accessors every route module needs.
 import { createHash } from 'node:crypto'
 import { readJsonBody } from '../../host/read-json-body.ts'
 import { ROUTE_TIMEOUT_MS } from '../../common/timeouts.ts'
 
 export { ROUTE_TIMEOUT_MS }
 
-export type StatusWriter = {
-  writeHead(status: number, headers: Record<string, string>): unknown
-  end(body?: unknown): unknown
-};
-export type RawReq = {
-  method?: string
-  on(event: string, cb: (chunk: Buffer) => void): unknown
-};
-export type RawRes = StatusWriter;
-export type WebServerLike = {
-  port?: number;
-  register(route: Route): unknown;
-};
+export type StatusWriter = { writeHead(status: number, headers: Record<string, string>): unknown; end(body?: unknown): unknown }
+export type RawReq = { method?: string; on(event: string, cb: (chunk: Buffer) => void): unknown }
+export type RawRes = StatusWriter
+export type WebServerLike = { port?: number; register(route: Route): unknown }
+export type RouteHandler = (req: unknown, res: unknown) => void
+export type Route = { kind: string; path: string; handler: RouteHandler }
+export type RouteRegistrar = (route: Route) => void
 
-export type RouteHandler = (req: unknown, res: unknown) => void;
-export type Route = { kind: string; path: string; handler: RouteHandler };
-export type RouteRegistrar = (route: Route) => void;
-
-/** Every plugin HTTP response has a hard deadline (see common/timeouts.ts). */
-/** WeakSet: `sendJson` must be exactly-once per response, even after a timeout. */
-const answered = new WeakSet<object>();
+const answered = new WeakSet<object>()
+const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' }
+const stripWeak = (tag: string): string => tag.trim().replace(/^W\//i, '')
 
 export const sendJson = (res: RawRes, status: number, body: unknown): void => {
-  if (answered.has(res as object)) return;
-  answered.add(res as object);
-  try {
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
-    res.end(JSON.stringify(body))
-  } catch {
-    // The socket may have been aborted by the client (or closed by the host
-    // during shutdown). A late timeout/500 callback must never become an
-    // uncaught exception and take the whole process down.
-  }
+  if (answered.has(res as object)) return
+  answered.add(res as object)
+  try { res.writeHead(status, JSON_HEADERS); res.end(JSON.stringify(body)) } catch {}
 }
 
 export const headerOf = (req: unknown, name: string): string => {
   const headers = (req as { headers?: Record<string, unknown> } | null)?.headers
   if (!headers || typeof headers !== 'object') return ''
   const raw = headers[name.toLowerCase()] ?? headers[name]
-  if (typeof raw === 'string') return raw
-  if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0]
-  return ''
+  return typeof raw === 'string' ? raw : Array.isArray(raw) && typeof raw[0] === 'string' ? raw[0] : ''
 }
-
-const stripWeak = (tag: string): string => tag.trim().replace(/^W\//i, '')
 
 export const sendJsonWithEtag = (req: unknown, res: RawRes, status: number, body: unknown): void => {
   if (answered.has(res as object)) return
@@ -59,79 +35,82 @@ export const sendJsonWithEtag = (req: unknown, res: RawRes, status: number, body
   try {
     const payload = JSON.stringify(body)
     const etag = `W/"${createHash('sha1').update(payload).digest('base64url').slice(0, 16)}"`
-    const ifNoneMatch = headerOf(req, 'if-none-match')
-    const matched = ifNoneMatch !== '' && ifNoneMatch.split(',').some((t) => stripWeak(t) === stripWeak(etag) || t.trim() === '*')
+    const inm = headerOf(req, 'if-none-match')
+    const matched = inm !== '' && inm.split(',').some((t) => stripWeak(t) === stripWeak(etag) || t.trim() === '*')
     if (matched && status === 200) {
-      res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' })
-      res.end()
-      return
+      res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' }); res.end(); return
     }
-    res.writeHead(status, {
-      'Content-Type': 'application/json; charset=utf-8',
-      ETag: etag,
-      'Cache-Control': 'no-cache',
-    })
+    res.writeHead(status, { ...JSON_HEADERS, ETag: etag, 'Cache-Control': 'no-cache' })
     res.end(payload)
-  } catch {
-    // socket closed
-  }
+  } catch {}
 }
 
-/**
- * Run one async route body with a GUARANTEED single response:
- *  - normal path: the body sends whatever it likes;
- *  - a rejection (thrown by a dependency, or a bug): 500 with `ok:false`;
- *  - a hung promise past `ROUTE_TIMEOUT_MS`: 504 with `ok:false`.
- *
- * `sendJson` is exactly-once, so a late body can never write a second head
- * (`ERR_HTTP_HEADERS_SENT`) after a timeout. Every async route uses this one
- * helper instead of a bare `void (async () => …)()` — there is no second
- * error-handling copy to drift.
- */
-export function runRoute(
-  res: unknown,
-  body: () => Promise<void>,
-  timeoutMs: number = ROUTE_TIMEOUT_MS,
-): void {
-  const raw = res as RawRes;
-  const timer = setTimeout(() => {
-    sendJson(raw, 504, { ok: false, error: 'request timed out' });
-  }, timeoutMs);
-  // A pending route must never keep the host process alive on shutdown.
-  timer.unref?.();
+export function runRoute(res: unknown, body: () => Promise<void>, timeoutMs: number = ROUTE_TIMEOUT_MS): void {
+  const raw = res as RawRes
+  const timer = setTimeout(() => sendJson(raw, 504, { ok: false, error: 'request timed out' }), timeoutMs)
+  timer.unref?.()
   void body()
-    .catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      sendJson(raw, 500, { ok: false, error: message });
-    })
-    .finally(() => clearTimeout(timer));
+    .catch((err: unknown) => sendJson(raw, 500, { ok: false, error: err instanceof Error ? err.message : String(err) }))
+    .finally(() => clearTimeout(timer))
 }
 
-// Bounded, shared JSON reader (see ./host/read-json-body.ts): plugin
-// payloads are small config JSON, and an unbounded buffer let a local
-// client exhaust host memory by streaming a huge POST body.
 export const readBody = async (req: unknown, strict = false): Promise<Record<string, unknown>> => {
   const result = await readJsonBody(req)
-  // Strict callers must be able to tell malformed/oversized bodies from
-  // `{}`: an empty body must not silently become "do it for all accounts".
-  if (result.invalid || result.tooLarge) return strict ? { __invalidJson: true } : {}
-  return result.value
-};
+  return result.invalid || result.tooLarge ? (strict ? { __invalidJson: true } : {}) : result.value
+}
 
 export const methodOf = (req: unknown): string => {
   const m = (req as { method?: unknown }).method
   return typeof m === 'string' ? m.toUpperCase() : 'GET'
-};
+}
 
 export const queryParam = (req: unknown, key: string): string => {
   const rawUrl = (req as { url?: unknown }).url
   if (typeof rawUrl !== 'string') return ''
-  const m = new RegExp('[?&]' + key + '=([^&]+)').exec(rawUrl)
-  if (m === null) return ''
-  const raw = m[1] ?? ''
-  try {
-    return decodeURIComponent(raw)
-  } catch {
-    return raw
+  const qIdx = rawUrl.indexOf('?')
+  if (qIdx < 0) return ''
+  const prefix = key + '='
+  let pos = qIdx + 1
+  while (pos <= rawUrl.length) {
+    const amp = rawUrl.indexOf('&', pos)
+    const end = amp < 0 ? rawUrl.length : amp
+    if (rawUrl.startsWith(prefix, pos) && end > pos + prefix.length) {
+      const raw = rawUrl.slice(pos + prefix.length, end)
+      try { return decodeURIComponent(raw) } catch { return raw }
+    }
+    if (amp < 0) break
+    pos = amp + 1
   }
-};
+  return ''
+}
+
+export const requireMethod = (req: unknown, res: unknown, method: 'GET' | 'POST', withOk = false): boolean => {
+  if (methodOf(req) === method) return false
+  sendJson(res as RawRes, 405, withOk ? { ok: false, error: `${method} only` } : { error: `${method} only` })
+  return true
+}
+
+export const postJson = (
+  req: unknown,
+  res: unknown,
+  fn: (body: Record<string, unknown>, raw: RawRes) => Promise<void> | void,
+  opts?: { strict?: boolean; strictOk?: boolean; timeoutMs?: number },
+): void => {
+  runRoute(res, async () => {
+    if (requireMethod(req, res, 'POST')) return
+    const body = await readBody(req, opts?.strict)
+    if (opts?.strict && body.__invalidJson === true) {
+      sendJson(res as RawRes, 400, opts.strictOk ? { ok: false, error: 'invalid JSON body' } : { error: 'invalid JSON body' })
+      return
+    }
+    await fn(body, res as RawRes)
+  }, opts?.timeoutMs)
+}
+
+export const strField = (body: Record<string, unknown>, key: string, trim = false): string =>
+  typeof body[key] === 'string' ? (trim ? body[key].trim() : body[key]) : ''
+
+export const optStr = (body: Record<string, unknown>, key: string): string | undefined => {
+  const v = typeof body[key] === 'string' ? body[key].trim() : ''
+  return v !== '' ? v : undefined
+}

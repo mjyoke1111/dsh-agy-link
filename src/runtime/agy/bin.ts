@@ -1,166 +1,97 @@
-// agy executable discovery, shim handling and version parsing.
-//
-// MOVED VERBATIM from src/host/runner.ts (Phase 5h). Candidate order and the
-// "prefer a real executable over a cmd shim" ranking are unchanged.
-import { accessSync, constants, existsSync, readdirSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { delimiter, join } from 'node:path'
+import { statSafe } from '../../common/fast-io.ts'
 import type { PluginConfig } from '../../common/types.ts'
 
 const IS_WIN = process.platform === 'win32'
-
-/** Executable candidates for one PATH entry, per-platform. Exported for tests. */
-export function binCandidates(dir: string, platform: string = process.platform): string[] {
-  const exts = platform === 'win32' ? ['.exe', '.cmd', '.bat'] : ['']
-  return exts.map((e) => join(dir, 'agy' + e))
-}
-
-/** True when the resolved bin is a Windows cmd shim (needs shell wrapping). */
-export function isCmdShim(bin: string): boolean {
-  return /\.(cmd|bat)$/i.test(bin)
-}
-
-/** cmd.exe argument quoting (cross-spawn rules). Exported for tests. */
-export function windowsQuote(arg: string): string {
-  if (/[ \t\n\v"]/.test(arg) === false) return arg
-  let escaped = arg.replace(/(\\+)\"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
-  escaped = '"' + escaped.replace(/"/g, '\\"') + '"'
-  return escaped
-}
-
 export const MIN_AGY_VERSION = '1.1.8'
 
-/**
- * Every location the plugin probes for the agy executable.
- *
- * Kept separate from `resolveAgyBin` so a failed lookup can report WHERE it
- * looked: a missing binary is otherwise indistinguishable from a broken PATH,
- * and the user is left guessing which install layout they should match.
- */
+export function binCandidates(dir: string, platform: string = process.platform): string[] {
+  return (platform === 'win32' ? ['.exe', '.cmd', '.bat'] : ['']).map((e) => join(dir, 'agy' + e))
+}
+
+export const isCmdShim = (bin: string): boolean => /\.(cmd|bat)$/i.test(bin)
+
+export function windowsQuote(arg: string): string {
+  if (!/[ \t\n\v"]/.test(arg)) return arg
+  const escaped = arg.replace(/(\\+)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
+  return '"' + escaped.replace(/"/g, '\\"') + '"'
+}
+
+const WIN_LOCAL = [
+  ['agy', 'bin', 'agy.exe'], ['agy', 'bin', 'agy.cmd'], ['agy', 'bin', 'agy.bat'], ['agy', 'agy.exe'],
+  ['Programs', 'agy', 'agy.exe'], ['Programs', 'agy', 'bin', 'agy.exe'],
+  ['Microsoft', 'WinGet', 'Links', 'agy.exe'], ['pnpm', 'agy.cmd'], ['pnpm', 'agy.exe'],
+] as const
+const WIN_HOME = [
+  ['.local', 'bin', 'agy.exe'], ['.local', 'bin', 'agy.cmd'], ['.bun', 'bin', 'agy.exe'],
+  ['.cargo', 'bin', 'agy.exe'], ['scoop', 'shims', 'agy.exe'],
+] as const
+const UNIX_HOME = [
+  ['.local', 'bin', 'agy'], ['.bun', 'bin', 'agy'], ['.cargo', 'bin', 'agy'],
+  ['.local', 'share', 'pnpm', 'agy'], ['Library', 'pnpm', 'agy'], ['.yarn', 'bin', 'agy'],
+  ['.npm-global', 'bin', 'agy'], ['.volta', 'bin', 'agy'], ['.asdf', 'shims', 'agy'], ['.nix-profile', 'bin', 'agy'],
+] as const
+const UNIX_FNM = [
+  ['.local', 'share', 'fnm', 'current', 'bin', 'agy'], ['.fnm', 'current', 'bin', 'agy'],
+  ['Library', 'Application Support', 'fnm', 'current', 'bin', 'agy'],
+] as const
+
 export function agyBinCandidates(cfg: PluginConfig): string[] {
-  const candidates: string[] = []
-  if (cfg.agyBin !== '') candidates.push(cfg.agyBin)
-  const pathEnv = process.env.PATH ?? ''
-  for (const dir of pathEnv.split(delimiter)) {
-    if (dir !== '') candidates.push(...binCandidates(dir))
-  }
-  // Per-platform default install locations (GUI apps lack user shell PATH).
+  const out: string[] = cfg.agyBin !== '' ? [cfg.agyBin] : []
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) if (dir !== '') out.push(...binCandidates(dir))
   const home = homedir()
   if (IS_WIN) {
     const local = process.env.LOCALAPPDATA ?? ''
     const appData = process.env.APPDATA ?? ''
-    if (local !== '') {
-      // Official Google installer default (irm .../install.ps1 | iex) — GH #7
-      candidates.push(join(local, 'agy', 'bin', 'agy.exe'))
-      candidates.push(join(local, 'agy', 'bin', 'agy.cmd'))
-      candidates.push(join(local, 'agy', 'bin', 'agy.bat'))
-      candidates.push(join(local, 'agy', 'agy.exe'))
-      candidates.push(join(local, 'Programs', 'agy', 'agy.exe'))
-      candidates.push(join(local, 'Programs', 'agy', 'bin', 'agy.exe'))
-      candidates.push(join(local, 'Microsoft', 'WinGet', 'Links', 'agy.exe'))
-      candidates.push(join(local, 'pnpm', 'agy.cmd'))
-      candidates.push(join(local, 'pnpm', 'agy.exe'))
-    }
-    if (appData !== '') {
-      candidates.push(join(appData, 'npm', 'agy.cmd'))
-      candidates.push(join(appData, 'Roaming', 'npm', 'agy.cmd'))
-    }
-    candidates.push(join(home, '.local', 'bin', 'agy.exe'))
-    candidates.push(join(home, '.local', 'bin', 'agy.cmd'))
-    candidates.push(join(home, '.bun', 'bin', 'agy.exe'))
-    candidates.push(join(home, '.cargo', 'bin', 'agy.exe'))
-    candidates.push(join(home, 'scoop', 'shims', 'agy.exe'))
+    if (local !== '') for (const p of WIN_LOCAL) out.push(join(local, ...p))
+    if (appData !== '') out.push(join(appData, 'npm', 'agy.cmd'), join(appData, 'Roaming', 'npm', 'agy.cmd'))
+    for (const p of WIN_HOME) out.push(join(home, ...p))
   } else {
-    // macOS / Linux standard system and package manager paths
-    candidates.push(join(home, '.local', 'bin', 'agy'))
-    candidates.push('/usr/local/bin/agy')
-    candidates.push('/opt/homebrew/bin/agy')
-    candidates.push('/opt/homebrew/sbin/agy')
-    candidates.push('/home/linuxbrew/.linuxbrew/bin/agy')
-    candidates.push(join(home, '.bun', 'bin', 'agy'))
-    candidates.push(join(home, '.cargo', 'bin', 'agy'))
-    candidates.push(join(home, '.local', 'share', 'pnpm', 'agy'))
-    candidates.push(join(home, 'Library', 'pnpm', 'agy'))
-    candidates.push(join(home, '.yarn', 'bin', 'agy'))
-    candidates.push(join(home, '.npm-global', 'bin', 'agy'))
-    candidates.push(join(home, '.volta', 'bin', 'agy'))
-    candidates.push(join(home, '.asdf', 'shims', 'agy'))
-    candidates.push(join(home, '.nix-profile', 'bin', 'agy'))
-    candidates.push('/run/current-system/sw/bin/agy')
-
-    // NVM version directories (~/.nvm/versions/node/*/bin/agy)
-    try {
-      const nvmNodeDir = join(home, '.nvm', 'versions', 'node')
-      if (existsSync(nvmNodeDir)) {
-        for (const v of readdirSync(nvmNodeDir)) {
-          candidates.push(join(nvmNodeDir, v, 'bin', 'agy'))
-        }
-      }
-    } catch {
-      // ignore
+    out.push(
+      join(home, ...UNIX_HOME[0]), '/usr/local/bin/agy', '/opt/homebrew/bin/agy', '/opt/homebrew/sbin/agy',
+      '/home/linuxbrew/.linuxbrew/bin/agy', ...UNIX_HOME.slice(1).map((p) => join(home, ...p)), '/run/current-system/sw/bin/agy',
+    )
+    const nvmDir = join(home, '.nvm', 'versions', 'node')
+    if (statSafe(nvmDir) !== null) {
+      try { for (const v of readdirSync(nvmDir)) out.push(join(nvmDir, v, 'bin', 'agy')) } catch {}
     }
-
-    // FNM version directories
-    candidates.push(join(home, '.local', 'share', 'fnm', 'current', 'bin', 'agy'))
-    candidates.push(join(home, '.fnm', 'current', 'bin', 'agy'))
-    candidates.push(join(home, 'Library', 'Application Support', 'fnm', 'current', 'bin', 'agy'))
+    for (const p of UNIX_FNM) out.push(join(home, ...p))
   }
-  return candidates
+  return out
 }
 
-/**
- * The paths a failed lookup probed, plus how to point the plugin at a binary
- * the user installed somewhere the probes do not cover.
- *
- * `agyBin` (plugin config) and `DSH_AGY_BIN` (environment) are the two
- * documented overrides; the probe order is env > runtime override > config.
- */
-export interface AgyBinDiagnostics {
-  /** Absolute paths probed, in probe order. */
-  probed: string[]
-  /** The configured `agyBin` value, when the user set one. */
-  configured: string
-  /** Per-platform hint listing where the official installer drops the binary. */
-  installHint: string
-}
+export interface AgyBinDiagnostics { probed: string[]; configured: string; installHint: string }
 
 export function agyBinDiagnostics(cfg: PluginConfig): AgyBinDiagnostics {
   return {
     probed: agyBinCandidates(cfg),
     configured: cfg.agyBin,
-    installHint: IS_WIN
-      ? 'the official installer defaults to ' + join(process.env.LOCALAPPDATA ?? '%LOCALAPPDATA%', 'agy', 'bin', 'agy.exe')
-      : 'the official installer defaults to ' + join(homedir(), '.local', 'bin', 'agy'),
+    installHint: 'the official installer defaults to ' + (IS_WIN
+      ? join(process.env.LOCALAPPDATA ?? '%LOCALAPPDATA%', 'agy', 'bin', 'agy.exe')
+      : join(homedir(), '.local', 'bin', 'agy')),
   }
 }
 
 export function resolveAgyBin(cfg: PluginConfig): string | null {
-  // Prefer a real executable over a cmd shim: keep the first hit of each
-  // PATH dir but rank .exe/extensionless before .cmd/.bat.
-  const hits: string[] = []
+  let shimHit: string | null = null
   for (const c of agyBinCandidates(cfg)) {
-    try {
-      accessSync(c, constants.F_OK)
-      hits.push(c)
-    } catch {
-      continue
-    }
+    if (statSafe(c) === null) continue
+    if (!isCmdShim(c)) return c
+    if (shimHit === null) shimHit = c
   }
-  return hits.find((h) => !isCmdShim(h)) ?? hits[0] ?? null
+  return shimHit
 }
 
 export function compareVersions(a: string, b: string): number {
-  const pa = a.split(/\./).map(Number)
-  const pb = b.split(/\./).map(Number)
+  const pa = a.split('.').map(Number)
+  const pb = b.split('.').map(Number)
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? 0
-    const y = pb[i] ?? 0
-    if (x !== y) return x - y
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
   }
   return 0
 }
 
-export function parseVersion(out: string): string | null {
-  const m = out.match(/(\d+\.\d+\.\d+)/)
-  return m?.[1] ?? null
-}
+export const parseVersion = (out: string): string | null => /(\d+\.\d+\.\d+)/.exec(out)?.[1] ?? null

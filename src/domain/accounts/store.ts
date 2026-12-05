@@ -1,90 +1,85 @@
-// Durable persistence for the multi-account pool: load (with JSON validation,
-// legacy-record normalization and last-good recovery) and persist (atomic write
-// plus a cross-process merge of accounts this process has never seen).
-//
-// AccountPoolManager keeps the in-memory `data` cache and its public methods;
-// it delegates every read/write of `pool.json` to this store. The only state
-// that must survive between calls — the set of account ids this process has
-// seen and the last snapshot it wrote — lives here.
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import {
-  defaultPoolData,
-  isTerminalAuthError,
-  type AccountPoolData,
-  type ManagedAccount,
-  type ModelFamily,
-} from '../../common/pool-types.ts'
+import { readJsonCached, statSafe } from '../../common/fast-io.ts'
+import { defaultPoolData, isTerminalAuthError, type AccountPoolData, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
 import { writeJsonAtomic } from './paths.ts'
 import { reconcileCooldownsFromQuota } from './cooldown-reconcile.ts'
 
 export interface PoolStoreLoadResult {
   data: AccountPoolData
-  /** True when load() had to fall back to pool.json.last-good. */
   recoveredFromLastGood: boolean
-  /**
-   * True only when NO pool file existed at all: a genuinely fresh install.
-   * A pool whose accounts the user deleted still HAS a file, so it is not a
-   * first run (and must not resurrect the primary slot).
-   */
   firstRun: boolean
 }
 
-function isPrimarySlotAccount(acc: ManagedAccount): boolean {
-  return Boolean(acc.systemHome || acc.id === 'acc_primary')
+const isPrimarySlotAccount = (acc: ManagedAccount): boolean => Boolean(acc.systemHome || acc.id === 'acc_primary')
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+
+interface PoolCacheEntry {
+  file: string; mtimeMs: number; size: number; ino: number
+  data: AccountPoolData; flags: Uint8Array; topFlags: number
 }
 
-function applyPrimaryDismissalMerge(
-  baseMerged: AccountPoolData,
-  combinedAccounts: ManagedAccount[],
-): AccountPoolData {
-  const hasNonPrimary = combinedAccounts.some((a) => !isPrimarySlotAccount(a))
-  const droppedIds = new Set(
-    hasNonPrimary ? combinedAccounts.filter(isPrimarySlotAccount).map((a) => a.id) : [],
-  )
-  const accounts = droppedIds.size > 0
-    ? combinedAccounts.filter((a) => !droppedIds.has(a.id))
-    : combinedAccounts
+const hasKeys = (o: object | undefined): boolean => { if (!o) return false; for (const _ in o) return true; return false }
+
+function buildPoolCache(file: string, mtimeMs: number, size: number, ino: number, data: AccountPoolData): PoolCacheEntry {
+  const accs = data.accounts, flags = new Uint8Array(accs.length)
+  for (let i = 0; i < accs.length; i++) {
+    const a = accs[i]!
+    flags[i] = (hasKeys(a.cooldowns) ? 1 : 0) | (hasKeys(a.quotas) ? 2 : 0) | (a.modelCooldowns ? 4 : 0) | (a.quotaGateClearedAt ? 8 : 0) | (a.dedicatedGroups ? 16 : 0) | (a.quotaUnavailable ? 32 : 0)
+  }
+  const topFlags = (data.activeAccountIds ? 1 : 0) | (data.manualPinAtByFamily ? 2 : 0) | (data.resolvedActiveAccountIds ? 4 : 0)
+  return { file, mtimeMs, size, ino, data, flags, topFlags }
+}
+
+function clonePoolCache(entry: PoolCacheEntry): AccountPoolData {
+  const d = entry.data, src = d.accounts, flags = entry.flags, n = src.length
+  const accounts = new Array<ManagedAccount>(n)
+  for (let i = 0; i < n; i++) {
+    const a = src[i]!, f = flags[i]!, c = { ...a }
+    c.cooldowns = (f & 1) ? { ...a.cooldowns } : {}
+    c.quotas = (f & 2) ? { ...a.quotas } : {}
+    if (f & 60) {
+      if (f & 4) c.modelCooldowns = { ...a.modelCooldowns }
+      if (f & 8) c.quotaGateClearedAt = { ...a.quotaGateClearedAt }
+      if (f & 16) c.dedicatedGroups = a.dedicatedGroups!.slice()
+      if (f & 32) c.quotaUnavailable = { ...a.quotaUnavailable! }
+    }
+    accounts[i] = c
+  }
+  const out = { ...d }
+  out.accounts = accounts
+  if (entry.topFlags) {
+    if (entry.topFlags & 1) out.activeAccountIds = { ...d.activeAccountIds }
+    if (entry.topFlags & 2) out.manualPinAtByFamily = { ...d.manualPinAtByFamily }
+    if (entry.topFlags & 4) out.resolvedActiveAccountIds = { ...d.resolvedActiveAccountIds }
+  }
+  return out
+}
+
+function applyPrimaryDismissalMerge(baseMerged: AccountPoolData, combinedAccounts: ManagedAccount[]): AccountPoolData {
+  const droppedIds = new Set(combinedAccounts.some((a) => !isPrimarySlotAccount(a)) ? combinedAccounts.filter(isPrimarySlotAccount).map((a) => a.id) : [])
+  const accounts = droppedIds.size > 0 ? combinedAccounts.filter((a) => !droppedIds.has(a.id)) : combinedAccounts
   let activeAccountIds = baseMerged.activeAccountIds
   if (activeAccountIds && droppedIds.size > 0) {
     const nextActive = { ...activeAccountIds }
-    for (const [fam, accId] of Object.entries(nextActive)) {
-      if (accId && droppedIds.has(accId)) delete nextActive[fam as ModelFamily]
-    }
+    for (const [fam, accId] of Object.entries(nextActive)) if (accId && droppedIds.has(accId)) delete nextActive[fam as ModelFamily]
     activeAccountIds = nextActive
   }
   return {
-    ...baseMerged,
-    accounts,
-    primaryDismissed: true,
-    ...(baseMerged.primaryAccountId && droppedIds.has(baseMerged.primaryAccountId)
-      ? { primaryAccountId: undefined }
-      : {}),
-    ...(baseMerged.lastActiveAccountId && droppedIds.has(baseMerged.lastActiveAccountId)
-      ? { lastActiveAccountId: undefined }
-      : {}),
+    ...baseMerged, accounts, primaryDismissed: true,
+    ...(baseMerged.primaryAccountId && droppedIds.has(baseMerged.primaryAccountId) ? { primaryAccountId: undefined } : {}),
+    ...(baseMerged.lastActiveAccountId && droppedIds.has(baseMerged.lastActiveAccountId) ? { lastActiveAccountId: undefined } : {}),
     ...(activeAccountIds ? { activeAccountIds } : {}),
   }
 }
 
-function sameJson(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
-}
-
-function mergeAccountFromDisk(
-  ourAcc: ManagedAccount,
-  diskAcc: ManagedAccount,
-  baseAcc: ManagedAccount | undefined,
-  now: number,
-): { acc: ManagedAccount; changed: boolean } {
+function mergeAccountFromDisk(ourAcc: ManagedAccount, diskAcc: ManagedAccount, baseAcc: ManagedAccount | undefined, now: number): { acc: ManagedAccount; changed: boolean } {
   let changed = false
   let nextQuot = ourAcc.quotas
   const adoptedForReconcile: Partial<Record<ModelFamily, NonNullable<ManagedAccount['quotas'][ModelFamily]>>> = {}
   for (const [fam, dq] of Object.entries(diskAcc.quotas ?? {}) as [ModelFamily, ManagedAccount['quotas'][ModelFamily]][]) {
     if (!dq) continue
-    const oq = ourAcc.quotas?.[fam]
-    const bq = baseAcc?.quotas?.[fam]
-    if ((dq.updatedAt ?? 0) > (oq?.updatedAt ?? 0) && (dq.updatedAt ?? 0) > (bq?.updatedAt ?? 0)) {
+    if ((dq.updatedAt ?? 0) > (ourAcc.quotas?.[fam]?.updatedAt ?? 0) && (dq.updatedAt ?? 0) > (baseAcc?.quotas?.[fam]?.updatedAt ?? 0)) {
       nextQuot = { ...nextQuot, [fam]: dq }
       const dcd = diskAcc.cooldowns?.[fam]
       if (!dcd || dcd.cooldownUntil <= now) adoptedForReconcile[fam] = dq
@@ -94,222 +89,122 @@ function mergeAccountFromDisk(
   let nextCd = ourAcc.cooldowns
   for (const [fam, dcd] of Object.entries(diskAcc.cooldowns ?? {}) as [ModelFamily, ManagedAccount['cooldowns'][ModelFamily]][]) {
     if (!dcd || dcd.cooldownUntil <= now) continue
-    const ocd = ourAcc.cooldowns?.[fam]
-    const bcd = baseAcc?.cooldowns?.[fam]
-    if (dcd.cooldownUntil > (ocd?.cooldownUntil ?? 0) && dcd.cooldownUntil !== (bcd?.cooldownUntil ?? 0)) {
-      nextCd = { ...nextCd, [fam]: dcd }
-      changed = true
+    if (dcd.cooldownUntil > (ourAcc.cooldowns?.[fam]?.cooldownUntil ?? 0) && dcd.cooldownUntil !== (baseAcc?.cooldowns?.[fam]?.cooldownUntil ?? 0)) {
+      nextCd = { ...nextCd, [fam]: dcd }; changed = true
     }
   }
   let nextModelCd = ourAcc.modelCooldowns
   for (const [slug, dcd] of Object.entries(diskAcc.modelCooldowns ?? {})) {
     if (!dcd || dcd.cooldownUntil <= now) continue
-    const ocd = ourAcc.modelCooldowns?.[slug]
-    const bcd = baseAcc?.modelCooldowns?.[slug]
-    if (dcd.cooldownUntil > (ocd?.cooldownUntil ?? 0) && dcd.cooldownUntil !== (bcd?.cooldownUntil ?? 0)) {
-      nextModelCd = { ...(nextModelCd ?? {}), [slug]: dcd }
-      changed = true
+    if (dcd.cooldownUntil > (ourAcc.modelCooldowns?.[slug]?.cooldownUntil ?? 0) && dcd.cooldownUntil !== (baseAcc?.modelCooldowns?.[slug]?.cooldownUntil ?? 0)) {
+      nextModelCd = { ...(nextModelCd ?? {}), [slug]: dcd }; changed = true
     }
   }
-  const diskTos = Boolean(diskAcc.authRequired && isTerminalAuthError(diskAcc.authError))
-  const baseTos = Boolean(baseAcc?.authRequired && isTerminalAuthError(baseAcc.authError))
-  const adoptTos = diskTos && !baseTos && !ourAcc.authRequired
-  const adoptAcpTier =
-    diskAcc.planTierSource === 'acp'
-    && diskAcc.planTier !== undefined
-    && (diskAcc.planTier !== baseAcc?.planTier || baseAcc?.planTierSource !== 'acp')
-    && ourAcc.planTier === baseAcc?.planTier
-    && ourAcc.planTierSource === baseAcc?.planTierSource
-  const adoptEnabled =
-    baseAcc !== undefined
-    && typeof diskAcc.enabled === 'boolean'
-    && diskAcc.enabled !== baseAcc.enabled
-    && ourAcc.enabled === baseAcc.enabled
-  const adoptQuotaUnavail =
-    baseAcc !== undefined
-    && !sameJson(diskAcc.quotaUnavailable, baseAcc.quotaUnavailable)
-    && sameJson(ourAcc.quotaUnavailable, baseAcc.quotaUnavailable)
-  const adoptDedicated =
-    baseAcc !== undefined
-    && !sameJson(diskAcc.dedicatedGroups, baseAcc.dedicatedGroups)
-    && sameJson(ourAcc.dedicatedGroups, baseAcc.dedicatedGroups)
+  const adoptTos = Boolean(diskAcc.authRequired && isTerminalAuthError(diskAcc.authError)) && !Boolean(baseAcc?.authRequired && isTerminalAuthError(baseAcc.authError)) && !ourAcc.authRequired
+  const adoptAcpTier = diskAcc.planTierSource === 'acp' && diskAcc.planTier !== undefined && (diskAcc.planTier !== baseAcc?.planTier || baseAcc?.planTierSource !== 'acp') && ourAcc.planTier === baseAcc?.planTier && ourAcc.planTierSource === baseAcc?.planTierSource
+  const adoptEnabled = baseAcc !== undefined && typeof diskAcc.enabled === 'boolean' && diskAcc.enabled !== baseAcc.enabled && ourAcc.enabled === baseAcc.enabled
+  const adoptQuotaUnavail = baseAcc !== undefined && !sameJson(diskAcc.quotaUnavailable, baseAcc.quotaUnavailable) && sameJson(ourAcc.quotaUnavailable, baseAcc.quotaUnavailable)
+  const adoptDedicated = baseAcc !== undefined && !sameJson(diskAcc.dedicatedGroups, baseAcc.dedicatedGroups) && sameJson(ourAcc.dedicatedGroups, baseAcc.dedicatedGroups)
   let nextGateCleared = ourAcc.quotaGateClearedAt
   for (const [fam, dt] of Object.entries(diskAcc.quotaGateClearedAt ?? {}) as [ModelFamily, number | undefined][]) {
-    if (typeof dt !== 'number') continue
-    const ot = ourAcc.quotaGateClearedAt?.[fam] ?? 0
-    const bt = baseAcc?.quotaGateClearedAt?.[fam] ?? 0
-    if (dt > ot && dt > bt) {
-      nextGateCleared = { ...(nextGateCleared ?? {}), [fam]: dt }
-      changed = true
+    if (typeof dt === 'number' && dt > (ourAcc.quotaGateClearedAt?.[fam] ?? 0) && dt > (baseAcc?.quotaGateClearedAt?.[fam] ?? 0)) {
+      nextGateCleared = { ...(nextGateCleared ?? {}), [fam]: dt }; changed = true
     }
   }
-  if (
-    !changed && !adoptTos && !adoptAcpTier && !adoptEnabled && !adoptQuotaUnavail
-    && !adoptDedicated
-  ) {
-    return { acc: ourAcc, changed: false }
-  }
+  if (!changed && !adoptTos && !adoptAcpTier && !adoptEnabled && !adoptQuotaUnavail && !adoptDedicated) return { acc: ourAcc, changed: false }
   const clone: ManagedAccount = {
-    ...ourAcc,
-    quotas: { ...nextQuot },
-    cooldowns: { ...nextCd },
+    ...ourAcc, quotas: { ...nextQuot }, cooldowns: { ...nextCd },
     ...(nextModelCd ? { modelCooldowns: { ...nextModelCd } } : {}),
     ...(nextGateCleared ? { quotaGateClearedAt: { ...nextGateCleared } } : {}),
   }
-  if (Object.keys(adoptedForReconcile).length > 0) {
-    reconcileCooldownsFromQuota(clone, ourAcc.quotas, adoptedForReconcile, now)
-  }
-  if (adoptTos) {
-    clone.authRequired = true
-    clone.authError = diskAcc.authError
-    clone.authMarkedAt = diskAcc.authMarkedAt
-  }
-  if (adoptAcpTier) {
-    clone.planTier = diskAcc.planTier
-    clone.planTierSource = diskAcc.planTierSource
-  }
+  if (Object.keys(adoptedForReconcile).length > 0) reconcileCooldownsFromQuota(clone, ourAcc.quotas, adoptedForReconcile, now)
+  if (adoptTos) { clone.authRequired = true; clone.authError = diskAcc.authError; clone.authMarkedAt = diskAcc.authMarkedAt }
+  if (adoptAcpTier) { clone.planTier = diskAcc.planTier; clone.planTierSource = diskAcc.planTierSource }
   if (adoptEnabled) clone.enabled = diskAcc.enabled
-  if (adoptQuotaUnavail) {
-    if (diskAcc.quotaUnavailable === undefined) delete clone.quotaUnavailable
-    else clone.quotaUnavailable = diskAcc.quotaUnavailable
-  }
-  if (adoptDedicated) {
-    if (diskAcc.dedicatedGroups === undefined) delete clone.dedicatedGroups
-    else clone.dedicatedGroups = [...diskAcc.dedicatedGroups]
-  }
+  if (adoptQuotaUnavail) { if (diskAcc.quotaUnavailable === undefined) delete clone.quotaUnavailable; else clone.quotaUnavailable = diskAcc.quotaUnavailable }
+  if (adoptDedicated) { if (diskAcc.dedicatedGroups === undefined) delete clone.dedicatedGroups; else clone.dedicatedGroups = [...diskAcc.dedicatedGroups] }
   return { acc: clone, changed: true }
+}
+
+function normalizeParsedPool(parsed: AccountPoolData): AccountPoolData {
+  parsed.accounts = parsed.accounts.filter((acc) => acc && typeof acc === 'object' && (acc as { type?: string }).type !== 'gemini-web')
+  const liveIds = new Set(parsed.accounts.map((a) => a.id))
+  if (parsed.lastActiveAccountId && !liveIds.has(parsed.lastActiveAccountId)) parsed.lastActiveAccountId = undefined
+  if (parsed.primaryAccountId && !liveIds.has(parsed.primaryAccountId)) parsed.primaryAccountId = undefined
+  if (parsed.activeAccountIds) {
+    for (const [fam, id] of Object.entries(parsed.activeAccountIds)) if (!id || !liveIds.has(id)) delete parsed.activeAccountIds[fam as ModelFamily]
+  }
+  for (let i = 0; i < parsed.accounts.length; i++) {
+    let acc = parsed.accounts[i]
+    if (!acc || typeof acc !== 'object') continue
+    if (acc.cooldowns == null || acc.quotas == null || acc.enabled === undefined) {
+      acc = { ...acc, cooldowns: acc.cooldowns ?? {}, quotas: acc.quotas ?? {}, enabled: acc.enabled ?? true }
+      parsed.accounts[i] = acc
+    }
+    if (acc.quotaGateClearedAt !== undefined && (typeof acc.quotaGateClearedAt !== 'object' || acc.quotaGateClearedAt === null)) acc.quotaGateClearedAt = undefined
+    for (const [fam, cd] of Object.entries(acc.cooldowns)) {
+      if (cd && cd.reason === 'agy run aborted by caller') delete acc.cooldowns[fam as ModelFamily]
+    }
+  }
+  return { ...defaultPoolData(), ...parsed, mode: 'sequential' }
 }
 
 export class PoolStore {
   private readonly baseDir: string
   private readonly file: string
-  /**
-   * Account ids this process has seen (loaded from disk + created here). On
-   * persist, disk ids OUTSIDE this set were added by another host process and
-   * are preserved instead of being clobbered (same merge contract as
-   * sessions.json: web + headless share this file).
-   */
   private readonly knownIds = new Set<string>()
-  /** Serialized snapshot of the last successful persist/load; skips no-op writes. */
   private persistedJson = ''
+  private loadCache: PoolCacheEntry | null = null
 
   constructor(baseDir: string) {
     this.baseDir = baseDir
     this.file = join(baseDir, 'pool.json')
   }
 
-  /** Record an account id this process created (or loaded) so persist won't treat it as foreign. */
-  markKnown(id: string): void {
-    this.knownIds.add(id)
-  }
-
-  /**
-   * Remember the current snapshot as the last cleanly-persisted one. Called
-   * once after construction so the first steady-state persist is a no-op.
-   */
-  snapshot(data: AccountPoolData): void {
-    this.persistedJson = JSON.stringify(data)
-  }
+  markKnown(id: string): void { this.knownIds.add(id) }
+  snapshot(data: AccountPoolData): void { this.persistedJson = JSON.stringify(data) }
 
   load(): PoolStoreLoadResult {
     const primary = this.readPoolFile(this.file)
     if (primary) return { data: primary, recoveredFromLastGood: false, firstRun: false }
-    // Torn or corrupt file (concurrent hosts, truncated download, manual edit):
-    // keep a forensic copy, then prefer the last snapshot this process wrote
-    // cleanly instead of presenting the user with an empty pool.
-    try {
-      if (existsSync(this.file)) copyFileSync(this.file, this.file + '.corrupt-' + Date.now())
-    } catch {
-      // best effort
-    }
+    try { if (statSafe(this.file)) copyFileSync(this.file, this.file + '.corrupt-' + Date.now()) } catch {}
     const lastGood = this.readPoolFile(this.file + '.last-good')
     if (lastGood) return { data: lastGood, recoveredFromLastGood: true, firstRun: false }
-    // No pool file anywhere: nothing has ever been installed here.
-    const firstRun = !existsSync(this.file) && !existsSync(this.file + '.last-good')
-    return { data: defaultPoolData(), recoveredFromLastGood: false, firstRun }
+    return { data: defaultPoolData(), recoveredFromLastGood: false, firstRun: !statSafe(this.file) && !statSafe(this.file + '.last-good') }
   }
 
   private readPoolFile(file: string): AccountPoolData | null {
-    try {
-      if (existsSync(file)) {
-        const raw = readFileSync(file, 'utf8')
-        const parsed = JSON.parse(raw) as AccountPoolData
-        if (parsed && Array.isArray(parsed.accounts)) {
-          // Migration: the Gemini Web login feature was removed — drop any
-          // legacy web-session accounts entirely (and purge dangling active
-          // pointers to them) on next persist.
-          parsed.accounts = parsed.accounts.filter((acc) => acc && typeof acc === 'object' && (acc as { type?: string }).type !== 'gemini-web')
-          const liveIds = new Set(parsed.accounts.map((a) => a.id))
-          if (parsed.lastActiveAccountId && !liveIds.has(parsed.lastActiveAccountId)) parsed.lastActiveAccountId = undefined
-          if (parsed.primaryAccountId && !liveIds.has(parsed.primaryAccountId)) parsed.primaryAccountId = undefined
-          if (parsed.activeAccountIds) {
-            for (const [fam, id] of Object.entries(parsed.activeAccountIds)) {
-              if (!id || !liveIds.has(id)) delete parsed.activeAccountIds[fam as ModelFamily]
-            }
-          }
-          for (const acc of parsed.accounts) {
-            // Normalize PARTIAL records: a hand-edited or older pool.json whose
-            // account lacks cooldowns/quotas used to throw a TypeError inside
-            // isAccountEligible -> selectAccount, so EVERY turn failed with an
-            // opaque internal error and no failover at all.
-            if (!acc || typeof acc !== 'object') continue
-            if (acc.cooldowns === undefined || acc.cooldowns === null) acc.cooldowns = {}
-            if (acc.quotas === undefined || acc.quotas === null) acc.quotas = {}
-            if (acc.enabled === undefined) acc.enabled = true
-            // A hand-edited record may have written a non-object here; the
-            // eligibility checks index into it per family.
-            if (
-              acc.quotaGateClearedAt !== undefined
-              && (typeof acc.quotaGateClearedAt !== 'object' || acc.quotaGateClearedAt === null)
-            ) {
-              acc.quotaGateClearedAt = undefined
-            }
-            for (const [fam, cd] of Object.entries(acc.cooldowns)) {
-              if (cd && cd.reason === 'agy run aborted by caller') {
-                delete acc.cooldowns[fam as ModelFamily]
-              }
-            }
-          }
-          return {
-            ...defaultPoolData(),
-            ...parsed,
-            mode: 'sequential',
-          }
-        }
-      }
-    } catch {
-      // Unparsable: the caller decides whether a last-good snapshot exists.
+    const st = statSafe(file)
+    if (!st || !st.isFile()) {
+      if (this.loadCache?.file === file) this.loadCache = null
+      return null
     }
+    const hit = this.loadCache
+    if (hit && hit.file === file && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.ino === st.ino) {
+      return clonePoolCache(hit)
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as AccountPoolData
+      if (parsed && Array.isArray(parsed.accounts)) {
+        const entry = buildPoolCache(file, st.mtimeMs, st.size, st.ino, normalizeParsedPool(parsed))
+        this.loadCache = entry
+        return clonePoolCache(entry)
+      }
+    } catch {}
+    if (this.loadCache?.file === file) this.loadCache = null
     return null
   }
 
-  /**
-   * Write `data` to pool.json, merging in accounts another host process added
-   * since our last look. Returns the data the manager should hold afterwards;
-   * on a write failure it returns the ORIGINAL `data` (unchanged), matching the
-   * old in-class persist.
-   */
   persist(data: AccountPoolData): AccountPoolData {
     const serialized = JSON.stringify(data)
-    // Merge with whatever another host process wrote since our last look so
-    // web + headless stop erasing each other's accounts/cooldowns: disk
-    // accounts this process has never seen are appended; everything else
-    // (including deletions of ids we know) stays as this process wrote it.
     let merged: AccountPoolData = data
     try {
-      if (existsSync(this.file)) {
+      if (statSafe(this.file)?.isFile()) {
         const onDisk = JSON.parse(readFileSync(this.file, 'utf8')) as AccountPoolData
-        const base = this.persistedJson
-          ? (JSON.parse(this.persistedJson) as AccountPoolData)
-          : null
+        const base = this.persistedJson ? (JSON.parse(this.persistedJson) as AccountPoolData) : null
         const baseMap = new Map((base?.accounts ?? []).map((a) => [a.id, a]))
         if (onDisk && Array.isArray(onDisk.accounts)) {
-          const onDiskMap = new Map(
-            onDisk.accounts
-              .filter((a): a is ManagedAccount => Boolean(a && typeof a === 'object' && a.id !== undefined))
-              .map((a) => [a.id, a]),
-          )
-          // 3-way merge for shared accounts (non-mutating until writeJsonAtomic succeeds).
+          const onDiskMap = new Map(onDisk.accounts.filter((a): a is ManagedAccount => Boolean(a && typeof a === 'object' && a.id !== undefined)).map((a) => [a.id, a]))
           let accountMerged = false
           const now = Date.now()
           const nextAccounts = data.accounts.map((ourAcc) => {
@@ -319,177 +214,77 @@ export class PoolStore {
             if (res.changed) accountMerged = true
             return res.acc
           })
-          const adoptPrimaryDismissed =
-            onDisk.primaryDismissed === true && base?.primaryDismissed !== true && data.primaryDismissed !== true
-          const adoptPrimaryCleared =
-            base?.primaryDismissed === true && data.primaryDismissed === true && onDisk.primaryDismissed !== true
+          const adoptPrimaryDismissed = onDisk.primaryDismissed === true && base?.primaryDismissed !== true && data.primaryDismissed !== true
+          const adoptPrimaryCleared = base?.primaryDismissed === true && data.primaryDismissed === true && onDisk.primaryDismissed !== true
           const dismissPrimary = (data.primaryDismissed === true && !adoptPrimaryCleared) || adoptPrimaryDismissed
           const ours = new Set(data.accounts.map((a) => a.id))
-          const foreign = onDisk.accounts.filter(
-            (a) => a && typeof a === 'object' && a.id !== undefined && !ours.has(a.id) && !this.knownIds.has(a.id)
-              && !(dismissPrimary && isPrimarySlotAccount(a)),
-          )
+          const foreign = onDisk.accounts.filter((a) => a && typeof a === 'object' && a.id !== undefined && !ours.has(a.id) && !this.knownIds.has(a.id) && !(dismissPrimary && isPrimarySlotAccount(a)))
           const combinedIds = new Set([...nextAccounts, ...foreign].map((a) => a.id))
           let nextActiveIds = data.activeAccountIds
           if (base && onDisk.activeAccountIds) {
             for (const [fam, diskId] of Object.entries(onDisk.activeAccountIds) as [ModelFamily, string | undefined][]) {
               const baseId = base.activeAccountIds?.[fam]
-              const ourId = data.activeAccountIds?.[fam]
-              if (diskId && diskId !== baseId && ourId === baseId && combinedIds.has(diskId)) {
-                nextActiveIds = { ...(nextActiveIds ?? {}), [fam]: diskId }
-                accountMerged = true
+              if (diskId && diskId !== baseId && data.activeAccountIds?.[fam] === baseId && combinedIds.has(diskId)) {
+                nextActiveIds = { ...(nextActiveIds ?? {}), [fam]: diskId }; accountMerged = true
               }
             }
           }
           if (foreign.length > 0 || accountMerged || adoptPrimaryDismissed || adoptPrimaryCleared) {
             const combined = adoptPrimaryCleared
-              ? [
-                  ...foreign.filter(isPrimarySlotAccount),
-                  ...nextAccounts,
-                  ...foreign.filter((a) => !isPrimarySlotAccount(a)),
-                ]
+              ? [...foreign.filter(isPrimarySlotAccount), ...nextAccounts, ...foreign.filter((a) => !isPrimarySlotAccount(a))]
               : [...nextAccounts, ...foreign]
             merged = { ...data, accounts: combined, ...(nextActiveIds !== data.activeAccountIds ? { activeAccountIds: nextActiveIds } : {}) }
-            if (adoptPrimaryCleared) {
-              delete merged.primaryDismissed
-              if (!merged.primaryAccountId) merged.primaryAccountId = foreign.find(isPrimarySlotAccount)?.id
-            }
+            if (adoptPrimaryCleared) { delete merged.primaryDismissed; if (!merged.primaryAccountId) merged.primaryAccountId = foreign.find(isPrimarySlotAccount)?.id }
             if (adoptPrimaryDismissed) merged = applyPrimaryDismissalMerge(merged, combined)
           }
         }
       }
-    } catch {
-      // unreadable/partial file: this process's view wins
-    }
+    } catch {}
     try {
       mkdirSync(dirname(this.file), { recursive: true })
       if (serialized === this.persistedJson && merged === data) return merged
       const body = JSON.stringify(merged, null, 2)
+      this.loadCache = null
       writeJsonAtomic(this.file, body)
       for (const acc of merged.accounts) this.knownIds.add(acc.id)
       this.persistedJson = JSON.stringify(merged)
-      // Keep a clean snapshot beside the pool so a torn write elsewhere can be
-      // recovered on the next start (#90). Best effort: the primary write won.
-      try {
-        writeJsonAtomic(this.file + '.last-good', body)
-      } catch {
-        // recovery copy is optional
-      }
+      try { writeJsonAtomic(this.file + '.last-good', body) } catch {}
       return merged
     } catch (e) {
-      // Persistence failure used to be fully silent: cooldowns/quota state
-      // quietly evaporated on restart. Surface it once per failure instead.
-      try {
-        // No logger reaches this class; stderr is the honest channel.
-        console.error('[dsh-agy-link] pool persist failed: ' + String(e))
-      } catch {
-        // ignore
-      }
+      try { console.error('[dsh-agy-link] pool persist failed: ' + String(e)) } catch {}
       return data
     }
   }
 
-  /**
-   * Seeds the primary (system-HOME) account on FIRST INSTALL ONLY.
-   *
-   * The primary account rides the REAL system HOME with no directory
-   * isolation: agy 1.1.15+ persists credentials in the macOS Keychain
-   * ("Antigravity Safe Storage"), not in a ~/.gemini token file, so copying
-   * files cannot migrate sign-in state. Injecting HOME would log the
-   * primary account out of agy entirely (observed: "Please sign in").
-   * Only SECONDARY pool accounts get isolated HOME directories, created
-   * and signed in via /agy add-account.
-   *
-   * Deleting the primary slot is a deliberate user decision and is FINAL:
-   * re-creating it on every boot resurrected a row the user had removed. The
-   * decision is recorded as `primarySeeded` (persisted), so it survives
-   * restarts, upgrades and multi-process boots. `/agy auth` (or a fresh
-   * `pool.json`) is the explicit way back.
-   *
-   * `getSysProxy` is called only when a primary actually has to be created
-   * (the caller owns the host dependency), so the system-proxy probe keeps its
-   * old lazy timing.
-   */
-  bootstrapDefaultAccount(
-    data: AccountPoolData,
-    getSysProxy: (() => string | undefined) | undefined,
-    opts: { firstRun: boolean },
-  ): AccountPoolData {
-    if (data.accounts.some((a) => a.systemHome)) {
-      // A live primary exists: the seed already happened. Nothing to write —
-      // loading an existing pool must never rewrite account data (locale
-      // changes are display-only).
-      return data
-    }
-    // The marker is the authority: once seeded, a missing primary means the
-    // user deleted it. `primaryDismissed` is honoured too: it is the flag an
-    // older build wrote for exactly this decision, and a pool written by that
-    // build must not resurrect the row either.
-    if (data.primarySeeded === true) return data
+  bootstrapDefaultAccount(data: AccountPoolData, getSysProxy: (() => string | undefined) | undefined, opts: { firstRun: boolean }): AccountPoolData {
+    if (data.accounts.some((a) => a.systemHome) || data.primarySeeded === true) return data
     if (data.primaryDismissed === true && data.accounts.length > 0) return data
-    // Pre-marker installs (pool.json written before this flag existed): the
-    // installation already happened, so a missing primary slot is an existing
-    // decision, not a first run. Adopt it and back-fill the marker.
-    if (!opts.firstRun) {
-      data.primarySeeded = true
-      return this.persist(data)
-    }
-
+    if (!opts.firstRun) { data.primarySeeded = true; return this.persist(data) }
     const sysProxy = getSysProxy?.()
     const primary: ManagedAccount = {
-      id: 'acc_primary',
-      alias: 'Primary account (system sign-in)',
-      defaultAlias: true,
-      dir: '',
-      systemHome: true,
-      ...(sysProxy ? { proxyUrl: sysProxy } : {}),
-      enabled: true,
-      createdAt: Date.now(),
-      cooldowns: {},
-      quotas: {},
+      id: 'acc_primary', alias: 'Primary account (system sign-in)', defaultAlias: true, dir: '', systemHome: true,
+      ...(sysProxy ? { proxyUrl: sysProxy } : {}), enabled: true, createdAt: Date.now(), cooldowns: {}, quotas: {},
     }
-
     data.accounts.unshift(primary)
     data.primaryAccountId = primary.id
     data.primarySeeded = true
     return this.persist(data)
   }
 
-  /**
-   * Migrates pool files created before Keychain-aware primaries: an
-   * acc_primary that carries an isolated dir (and likely a broken token
-   * copy) is converted back to the system HOME so agy stays signed in.
-   * The stale directory is left untouched (never deletes user data).
-   */
   normalizeLegacyPrimary(data: AccountPoolData): AccountPoolData {
     const primary = data.accounts.find((a) => a.id === 'acc_primary' || a.systemHome)
     if (!primary) return data
     let changed = false
-    // Locale changes must not rewrite existing account data.
     if (!primary.systemHome || primary.dir) {
-      primary.dir = ''
-      primary.systemHome = true
-      primary.alias = 'Primary account (system sign-in)'
-      primary.defaultAlias = true
-      data.primaryAccountId = primary.id
-      changed = true
+      primary.dir = ''; primary.systemHome = true; primary.alias = 'Primary account (system sign-in)'; primary.defaultAlias = true
+      data.primaryAccountId = primary.id; changed = true
     }
-    // On Windows, self-heal primary email from durable .primary-credential.json if present
     if (process.platform === 'win32') {
-      try {
-        const credFile = join(this.baseDir, '.primary-credential.json')
-        if (existsSync(credFile)) {
-          const parsed = JSON.parse(readFileSync(credFile, 'utf8')) as { email?: string }
-          if (parsed && typeof parsed.email === 'string' && parsed.email && primary.email !== parsed.email) {
-            primary.email = parsed.email
-            changed = true
-          }
-        }
-      } catch {
-        // best-effort
+      const parsed = readJsonCached<{ email?: string } | null>(join(this.baseDir, '.primary-credential.json'), null)
+      if (parsed && typeof parsed.email === 'string' && parsed.email && primary.email !== parsed.email) {
+        primary.email = parsed.email; changed = true
       }
     }
-    if (changed) return this.persist(data)
-    return data
+    return changed ? this.persist(data) : data
   }
 }

@@ -1,9 +1,6 @@
-// The plugin's HTTP surface: registers every /plugins/agy-link/* route with
-// the host webServer and returns one disposer that tears them all down.
-// Route bodies live in ./routes/*; this module only wires them up.
 import type { HostServices } from '../../host/services.ts'
 import { authorizePluginRequest, type HttpRequestLike } from '../../host/media-route.ts'
-import { methodOf, sendJson, type RawRes, type RouteRegistrar, type WebServerLike } from './respond.ts'
+import { methodOf, sendJson, type RawRes, type Route, type RouteHandler, type RouteRegistrar, type WebServerLike } from './respond.ts'
 import { register as registerStatus } from './routes/status.ts'
 import { register as registerSessionView } from './routes/session-view.ts'
 import { register as registerPool } from './routes/pool.ts'
@@ -22,71 +19,72 @@ import { register as registerSwarm } from './routes/swarm.ts'
 
 export type { WebServerLike, Route, RouteHandler, RouteRegistrar } from './respond.ts'
 
-const ROUTER_AUTH_EXEMPT_EXACT = new Set([
+const AUTH_EXEMPT_EXACT = new Set([
   '/plugins/agy-link/open',
   '/plugins/agy-link/media',
   '/plugins/agy-link/embed',
   '/plugins/agy-link/mermaid.min.js',
 ])
 
-function isRouterAuthExempt(path: string): boolean {
-  return (
-    ROUTER_AUTH_EXEMPT_EXACT.has(path) ||
-    path.startsWith('/plugins/agy-link/lease') ||
-    path.startsWith('/plugins/agy-link/assets')
-  )
+const isRouterAuthExempt = (path: string): boolean =>
+  AUTH_EXEMPT_EXACT.has(path) || path.startsWith('/plugins/agy-link/lease') || path.startsWith('/plugins/agy-link/assets')
+
+function guardRoute(route: Route, services: HostServices): Route {
+  if (isRouterAuthExempt(route.path)) return route
+  return {
+    ...route,
+    handler: (req: unknown, res: unknown) => {
+      if (methodOf(req) !== 'OPTIONS') {
+        const rejection = authorizePluginRequest(req as HttpRequestLike, services.connection?.())
+        if (rejection !== undefined) {
+          sendJson(res as RawRes, rejection, { ok: false, error: rejection === 401 ? 'authentication required' : 'cross-origin request denied' })
+          return
+        }
+      }
+      route.handler(req, res)
+    },
+  }
+}
+
+export interface RouteTable {
+  exact: Map<string, RouteHandler>
+  prefix: Array<{ path: string; handler: RouteHandler }>
+  lookup(pathname: string): RouteHandler | undefined
+}
+
+const ROUTE_MODULES = [
+  registerStatus, registerSessionView, registerPool, registerAuth, registerConfig,
+  registerTranslate, registerMedia, registerEmbed, registerEcosystem,
+  registerOrchestration, registerToolSeats, registerConversations, registerSwarm,
+] as const
+
+export function buildRouteTable(services: HostServices, port?: number): { table: RouteTable; routes: Route[]; dispose: () => void } {
+  const exact = new Map<string, RouteHandler>()
+  const prefix: Array<{ path: string; handler: RouteHandler }> = []
+  const routes: Route[] = []
+  const reg: RouteRegistrar = (route) => {
+    const guarded = guardRoute(route, services)
+    routes.push(guarded)
+    if (guarded.kind === 'exact') exact.set(guarded.path, guarded.handler)
+    else prefix.push({ path: guarded.path, handler: guarded.handler })
+  }
+  for (const mod of ROUTE_MODULES) mod(reg, services)
+  const disposeBtw = registerBtw(reg, services)
+  const disposeLease = registerLease(reg, services, port)
+  const lookup = (pathname: string): RouteHandler | undefined =>
+    exact.get(pathname) ?? prefix.find((p) => pathname === p.path || pathname.startsWith(p.path + '/'))?.handler
+  return { table: { exact, prefix, lookup }, routes, dispose: () => { disposeBtw(); disposeLease() } }
 }
 
 export function registerRoutes(webServer: WebServerLike, services: HostServices): () => void {
+  const { routes, dispose } = buildRouteTable(services, webServer.port)
   const disposers: Array<() => void> = []
-  const reg: RouteRegistrar = (route) => {
-    const exempt = isRouterAuthExempt(route.path)
-    const guarded = exempt
-      ? route
-      : {
-          ...route,
-          handler: (req: unknown, res: unknown) => {
-            const m = methodOf(req)
-            if (m !== 'OPTIONS') {
-              const rejection = authorizePluginRequest(req as HttpRequestLike, services.connection?.())
-              if (rejection !== undefined) {
-                sendJson(res as RawRes, rejection, {
-                  ok: false,
-                  error: rejection === 401 ? 'authentication required' : 'cross-origin request denied',
-                })
-                return
-              }
-            }
-            route.handler(req, res)
-          },
-        }
-    const d = webServer.register(guarded) as unknown as () => void | undefined
+  for (const route of routes) {
+    const d = webServer.register(route) as unknown as () => void | undefined
     if (typeof d === 'function') disposers.push(d)
   }
-  registerStatus(reg, services)
-  registerSessionView(reg, services)
-  registerPool(reg, services)
-  registerAuth(reg, services)
-  registerConfig(reg, services)
-  registerTranslate(reg, services)
-  registerMedia(reg, services)
-  registerEmbed(reg, services)
-  registerEcosystem(reg, services)
-  const disposeBtwStreams = registerBtw(reg, services)
-  registerOrchestration(reg, services)
-  registerToolSeats(reg, services)
-  registerConversations(reg, services)
-  registerSwarm(reg, services)
-  const disposeLease = registerLease(reg, services, webServer.port)
   return () => {
-    disposeBtwStreams()
-    disposeLease()
-    for (const d of disposers) {
-      try {
-        d()
-      } catch {
-        // route already gone (server teardown) — nothing to do
-      }
-    }
+    dispose()
+    for (const d of disposers) { try { d() } catch {} }
   }
 }
