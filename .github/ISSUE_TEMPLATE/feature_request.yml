@@ -1,0 +1,67 @@
+name: Feature Request
+description: Suggest an enhancement or new capability for dsh-agy-link
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing your idea! Please describe the workflow or problem you want to solve so we can design a clean, maintainable solution.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature Area
+      options:
+        - Slash Commands (/a*, /atw, /tsl)
+        - Swarm Dashboard (/aswarm)
+        - Settings & Console UI
+        - Localization / i18n
+        - Account Pool, OAuth & Quotas
+        - ACP / CLI Transport & Streaming
+        - Media, Embeds & Image Generation
+        - Documentation & DX
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: Is your request related to a specific pain point or missing workflow? Describe it here.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, command, setting, or UX you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: agy_capability
+    attributes:
+      label: Underlying `agy` CLI or DSH Capability
+      description: Which `agy` CLI flag, ACP event, transcript format, or DSH host capability does this build on (if applicable)?
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds or alternative designs you considered.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Mockups, sample outputs, or links to related upstream issues/PRs.
+    validations:
+      required: false
