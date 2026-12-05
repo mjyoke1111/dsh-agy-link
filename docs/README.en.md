@@ -1,27 +1,97 @@
-<h1 align="center">🛰️ dsh-agy-link</h1>
+<h1 align="center">🛰️ dsh-agy-link <kbd>Plus Edition</kbd></h1>
 
 <p align="center">
-  <b>DeepSeek Harness × Google Antigravity</b> — multi-account pooling and native <code>agy</code> CLI / ACP bridge for DSH
+  <b>DeepSeek Harness × Google Antigravity</b> — Enhanced, Auto-Synced Distribution of <a href="https://github.com/amlyczz/dsh-agy-link"><code>amlyczz/dsh-agy-link</code></a>
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/dsh-agy-link"><img src="https://img.shields.io/npm/v/dsh-agy-link?color=cb3837&label=npm&logo=npm" alt="npm"/></a>
-  <a href="https://github.com/amlyczz/dsh-agy-link/actions/workflows/ci.yml"><img src="https://github.com/amlyczz/dsh-agy-link/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="https://github.com/mjyoke1111/dsh-agy-link/releases"><img src="https://img.shields.io/github/v/release/mjyoke1111/dsh-agy-link?include_prereleases&label=release&color=2563eb" alt="Release"/></a>
+  <a href="https://github.com/mjyoke1111/dsh-agy-link/actions/workflows/ci.yml"><img src="https://github.com/mjyoke1111/dsh-agy-link/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
+  <a href="https://github.com/mjyoke1111/dsh-agy-link/actions/workflows/upstream-sync.yml"><img src="https://github.com/mjyoke1111/dsh-agy-link/actions/workflows/upstream-sync.yml/badge.svg" alt="Upstream Auto-Sync"/></a>
+  <img src="https://img.shields.io/badge/upstream-amlyczz%2Fdsh--agy--link-0f766e" alt="Upstream"/>
   <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT"/>
-  <img src="https://img.shields.io/badge/node-%3E%3D24-green" alt="node"/>
-  <img src="https://img.shields.io/badge/agy-%3E%3D1.5-purple" alt="agy >=1.5"/>
+  <img src="https://img.shields.io/badge/node-%3E%3D24-green" alt="Node >=24"/>
 </p>
 
 <p align="center">
-  <b>🌐 Language:</b>
-  <a href="../README.md">中文</a> ·
-  English ·
-  <a href="./CONFIGURATION.md">Configuration</a> ·
-  <a href="./ARCHITECTURE.md">Architecture</a> ·
-  <a href="./SECURITY-NOTES.md">Security</a>
+  <a href="#-whats-added-in-this-edition">Added Features</a> ·
+  <a href="#-install-prebuilt-release">Quick Install</a> ·
+  <a href="#-versioning--upstream-sync">Versioning &amp; Sync</a> ·
+  <a href="../CHANGELOG.fork.md">Fork Changelog</a> ·
+  <a href="../README.md">Main README</a> ·
+  <a href="./CONFIGURATION.md">Configuration</a>
 </p>
 
 ---
+
+## ✨ What's Added in This Edition
+
+This repository continuously tracks [**`amlyczz/dsh-agy-link`**](https://github.com/amlyczz/dsh-agy-link) via automated CI sync — every upstream fix, model update, and quota improvement is picked up automatically — while adding production enhancements tailored for **live Antigravity swarms, mid-session model switching, and DSH Go mobile workflows**:
+
+| Enhancement | Highlights |
+| --- | --- |
+| 🐝 **Non-Interrupting Swarm Dashboard** | Read-only `/aswarm status [minutes]`, `/aswarm board [minutes]`, and `/agy swarm [status|board] [minutes]` inspect Antigravity's on-disk brain transcripts directly — **zero ACP turns, zero `session/cancel` interruption** of running swarms. Shows swarm title, worker roster names (`@worker`), `WORKING` / `WAITING` / `DONE (waiting)` / `IDLE` / `FINISHED` badges, `update_steps` progress, live tool actions, and chronological board posts in a mobile-friendly plain-text layout. |
+| 🔀 **Live Active Provider Guard for `/a*` Shortcuts** | Fixes `validateAgyProvider` to inspect the session's live active model provider (`agent.model.current().provider`) before falling back to startup `options.provider`. Switching a session mid-flight into Antigravity now works seamlessly with `/aswarm`, `/aplan`, `/aboost`, `/agrill`, `/aschedule`, `/abrowser`, `/ateamwork`, and `/acmd`. |
+| 📱 **Mobile-Friendly Inline `/atw` Mode (`btwInline`)** | Opt-in `btwInline: true` (`DSH_AGY_BTW_INLINE=1`, Settings toggle across all 4 locales) prints `/atw` side answers directly in command output so **DSH Go native mobile** users see answers cleanly without losing desktop Web's floating dock (default `false`). Supports per-call `/atw --inline <q>` and `/atw --card <q>` overrides. |
+| 🌍 **12-Language Unified Live Localization** | One `commandLocale` picker in the Antigravity plugin menu (`Auto (System / English)`, English, 中文, Español, Português (BR), 日本語, 한국어, Français, Deutsch, Русский, हिन्दी, বাংলা, العربية) updates **both** the entire plugin console UI **and** all 14 slash-command descriptions, hints, and help output **live with zero restart** — while keeping every command name and CLI flag exact and untranslated. Defaults cleanly to English on English/C/POSIX hosts. |
+| 🔄 **Automated Upstream Sync & Verified Releases** | Scheduled GitHub Actions workflow syncs `amlyczz/dsh-agy-link` every 6 hours, enforces `tsc --noEmit`, `lint:arch`, `lint:budget`, `tsdown`, and full `test:coverage` gates, and publishes versioned releases with prebuilt `.tgz` packages and `SHA256SUMS.txt`. |
+
+### Live `/aswarm status` Output Example
+
+```text
+Swarm: Release Pipeline Refactor
+
+Workers (3):
+• @tv-experience [WORKING · 175 steps · 10s ago]
+  Steps: 1/3 done · Rebuild TV bundle
+  Now: Running: Rebuild TV bundle
+• @verifier [DONE (waiting) · 156 steps · 40s ago]
+  Post: [done] All 42 integration tests green.
+• @server-sync [FINISHED · 84 steps · 5m ago]
+  Last: Editing sync.ts
+
+Board (2 posts, latest 2):
+• [09:41] coordinator: Kickoff: @tv-experience and @verifier please begin.
+• [09:56] @verifier: [done] All 42 integration tests green.
+```
+
+---
+
+## 📦 Install (Prebuilt Release)
+
+Each release attaches a prebuilt `dsh-agy-link-<version>.tgz` (with compiled `dist/` included — no local TypeScript build required):
+
+```bash
+# Option 1: Install a verified release tarball directly (fastest, works on mobile/low-RAM hosts)
+npm install https://github.com/mjyoke1111/dsh-agy-link/releases/latest/download/dsh-agy-link-0.6.138-plus.1.tgz
+
+# Option 2: Install directly from GitHub
+npm install github:mjyoke1111/dsh-agy-link#v0.6.138-plus.1
+```
+
+Optional mobile inline `/atw` setup in `cordis.patch.yml` (or via Settings → Antigravity → Runtime):
+
+```yaml
+agy-link:
+  commandLocale: auto      # auto (system / English default) | en | zh | es | pt-BR | ja | ko | fr | de | ru | hi | bn | ar
+  btwInline: true          # or env: DSH_AGY_BTW_INLINE=1
+  backgroundWakeup: true   # recommended for detached /aswarm workers
+```
+
+---
+
+## 🏷️ Versioning & Upstream Sync
+
+| Version Format | Meaning | Example |
+| --- | --- | --- |
+| `<upstream>-plus.1` | Verified sync matching upstream `amlyczz/dsh-agy-link` release `<upstream>` | `0.6.138-plus.1` |
+| `<upstream>-plus.<N>` | Fork enhancement release on top of the same upstream base | `0.6.138-plus.2` |
+
+- **Automatic pickup:** [`.github/workflows/upstream-sync.yml`](../.github/workflows/upstream-sync.yml) checks upstream every 6 hours (or on manual dispatch), merges cleanly, updates SemVer via `scripts/sync-upstream-version.mjs`, runs the entire CI + coverage suite, and cuts a tagged GitHub Release only if every gate passes.
+- **Full upstream documentation** follows below. Original project & architecture by [**@amlyczz**](https://github.com/amlyczz/dsh-agy-link) (MIT License).
+
+---
+
 
 Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the official, unmodified `agy` CLI: streaming, thinking, rich native tool cards, Generative UI embeds, 1M physical context metering, in-GUI OAuth login, per-family multi-account pooling with automatic failover, CLI-first multi-bucket quota tracking (5h rolling + 7d weekly + Argon weekly), in-chat and CLI image generation, and multi-account ecosystem sync.
 
