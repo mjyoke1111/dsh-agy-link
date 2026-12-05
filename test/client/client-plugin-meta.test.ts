@@ -86,10 +86,10 @@ test('settings panel keeps the default thinking-effort row', () => {
   // assert the writer receives the level variable plus the explicit "auto".
   const source = readFileSync(join(root, 'dist', 'client.js'), 'utf8');
   assert.match(source, /config\.defaultEffort/)
-  assert.match(source, /setCfg\(["']defaultEffort["'],\s*["']['"]\)/)
-  assert.match(source, /setCfg\(["']defaultEffort["'],\s*[A-Za-z_$][\w$]*\)/)
+  assert.match(source, /setCfg\(["'`]defaultEffort["'`],\s*["'`]["'`]\)/)
+  assert.match(source, /setCfg\(["'`]defaultEffort["'`],\s*[A-Za-z_$][\w$]*\)/)
   // No hardcoded level buttons may remain.
-  assert.doesNotMatch(source, /setCfg\(["']defaultEffort["'],\s*["'](?:low|medium|high|xhigh|max)["']\)/)
+  assert.doesNotMatch(source, /setCfg\(["'`]defaultEffort["'`],\s*["'`](?:low|medium|high|xhigh|max)["'`]\)/)
 });
 
 test('settings row exposes translation model and effort as dropdowns', () => {
@@ -97,11 +97,11 @@ test('settings row exposes translation model and effort as dropdowns', () => {
   // are fed by the pure option builders: the catalog is advisory, so a
   // configured-but-unlisted model id must stay selectable.
   const source = readFileSync(join(root, 'dist', 'client.js'), 'utf8');
-  assert.match(source, /setCfg\(["']translateModel["']/)
-  assert.match(source, /setCfg\(["']translateEffort["']/)
+  assert.match(source, /setCfg\(["'`]translateModel["'`]/)
+  assert.match(source, /setCfg\(["'`]translateEffort["'`]/)
   assert.match(source, /translateModelOptions\(/)
   assert.match(source, /translateEffortOptions\(/)
-  assert.match(source, /className: ["']agy-select["']/)
+  assert.match(source, /className:\s*["'`]agy-select["'`]/)
   // The two selects sit in the auto-translate row, not in a separate section.
   assert.match(source, /config\.autoTranslate/)
   assert.match(source, /cfgRowRight/)
@@ -110,10 +110,10 @@ test('settings row exposes translation model and effort as dropdowns', () => {
 
 test('settings row exposes image generation model/effort and the CLI command', () => {
   const source = readFileSync(join(root, 'dist', 'client.js'), 'utf8');
-  assert.match(source, /setCfg\(["']imageModel["']/);
-  assert.match(source, /setCfg\(["']imageEffort["']/);
-  assert.match(source, /setCfg\(["']btwModel["']/);
-  assert.match(source, /setCfg\(["']btwEffort["']/);
+  assert.match(source, /setCfg\(["'`]imageModel["'`]/);
+  assert.match(source, /setCfg\(["'`]imageEffort["'`]/);
+  assert.match(source, /setCfg\(["'`]btwModel["'`]/);
+  assert.match(source, /setCfg\(["'`]btwEffort["'`]/);
   assert.match(source, /config\.image/);
   assert.match(source, /dsh-agy-image/);
   assert.match(source, /config\.imageCopy/);

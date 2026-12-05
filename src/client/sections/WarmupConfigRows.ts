@@ -1,109 +1,58 @@
-// Warmup tuning rows (window mode, monitored models, per-run probe budget).
-//
-// Split out of SettingsSection so that file stays under the module budget and
-// so the risk-control knobs live next to the behaviour they bound in
-// src/features/warmup/. Every row is a normal config write through `setCfg`,
-// which is what makes the scheduler see the change on the next tick.
-import { h, useState } from '../react.ts';
-import { S } from '../styles.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
+import { h, useState } from '../react.ts';
 import type { StatusPayload } from '../status.ts';
+import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { Row, rowCaption } from '../ui/Row.ts';
-import { segGroup } from '../ui/SegGroup.ts';
+import { ROW_6, segRow } from './helpers.ts';
 
 export interface WarmupConfigProps {
-	t: Translator;
-	status: StatusPayload;
-	loadingAction: string | null;
-	setCfg: (key: string, value: unknown) => Promise<void>;
+	t: Translator; status: StatusPayload; loadingAction: string | null; setCfg: (key: string, value: unknown) => Promise<void>;
 }
 
-/** Comma/space separated model list -> string[]; empty string means "family defaults". */
+const WARMUP_SEP_RE = /[,，\s]+/;
+const MODELS_INPUT_STYLE = { ...S.input, width: '210px', maxWidth: '100%', padding: '3px 8px', fontSize: '11.5px' } as const;
+const PROBES_INPUT_STYLE = { ...S.input, width: '72px', padding: '3px 8px', fontSize: '11.5px' } as const;
+
 export function parseWarmupModels(text: string): string[] {
-	return text
-		.split(/[,，\s]+/)
-		.map((s) => s.trim())
-		.filter((s) => s !== '');
+	return text.split(WARMUP_SEP_RE).map((s) => s.trim()).filter(Boolean);
 }
 
-function modelsRow(props: WarmupConfigProps): unknown {
-	const { t, status, loadingAction, setCfg } = props;
-	const saved = (status.warmupModels ?? []).join(', ');
+function modelsRow({ t, status, loadingAction, setCfg }: WarmupConfigProps): unknown {
+	const savedList = status.warmupModels ?? [];
 	const [draft, setDraft] = useState<string | null>(null);
-	const value = draft ?? saved;
+	const value = draft ?? savedList.join(', ');
 	const parsed = parseWarmupModels(value);
-	const dirty = parsed.join(',') !== (status.warmupModels ?? []).join(',');
-	const busy = loadingAction === 'config:warmupModels';
+	const dirty = parsed.join(',') !== savedList.join(',');
 	return h(Row, {
 		left: rowCaption(t('config.warmupModelsLabel'), t('config.warmupModelsDesc')),
-		right: h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', maxWidth: '100%' } },
-			h('input', {
-				style: { ...S.input, width: '210px', maxWidth: '100%', padding: '3px 8px', fontSize: '11.5px' },
-				value,
-				placeholder: t('config.warmupModelsPlaceholder'),
-				'aria-label': t('config.warmupModelsLabel'),
-				onChange: (e: { target?: { value?: string } }) => setDraft(e?.target?.value ?? ''),
-			}),
-			h(Button, {
-				variant: 'default',
-				size: 'sm',
-				className: 'agy-btn',
-				disabled: busy || !dirty,
-				onClick: () => void setCfg('warmupModels', parsed).then(() => setDraft(null)),
-			}, t('config.save')),
-		),
+		right: h('div', { style: ROW_6 },
+			h('input', { style: MODELS_INPUT_STYLE, value, placeholder: t('config.warmupModelsPlaceholder'), 'aria-label': t('config.warmupModelsLabel'), onChange: (e: { target?: { value?: string } }) => setDraft(e?.target?.value ?? '') }),
+			h(Button, { variant: 'default', size: 'sm', className: 'agy-btn', disabled: loadingAction === 'config:warmupModels' || !dirty, onClick: () => void setCfg('warmupModels', parsed).then(() => setDraft(null)) }, t('config.save'))),
 	});
 }
 
-function maxProbesRow(props: WarmupConfigProps): unknown {
-	const { t, status, loadingAction, setCfg } = props;
+function maxProbesRow({ t, status, loadingAction, setCfg }: WarmupConfigProps): unknown {
 	const saved = String(status.warmupMaxProbesPerRun ?? 0);
 	const [draft, setDraft] = useState<string | null>(null);
 	const value = draft ?? saved;
 	const num = Number.parseInt(value, 10);
 	const valid = Number.isFinite(num) && num >= 0 && num <= 200;
-	const busy = loadingAction === 'config:warmupMaxProbesPerRun';
 	return h(Row, {
 		left: rowCaption(t('config.warmupMaxProbes'), t('config.warmupMaxProbesDesc')),
-		right: h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', maxWidth: '100%' } },
-			h('input', {
-				style: { ...S.input, width: '72px', padding: '3px 8px', fontSize: '11.5px' },
-				value,
-				inputMode: 'numeric',
-				'aria-label': t('config.warmupMaxProbes'),
-				onChange: (e: { target?: { value?: string } }) => setDraft(e?.target?.value ?? ''),
-			}),
-			h(Button, {
-				variant: 'default',
-				size: 'sm',
-				className: 'agy-btn',
-				disabled: busy || !valid || String(num) === saved,
-				onClick: () => void setCfg('warmupMaxProbesPerRun', num).then(() => setDraft(null)),
-			}, t('config.save')),
-		),
+		right: h('div', { style: ROW_6 },
+			h('input', { style: PROBES_INPUT_STYLE, value, inputMode: 'numeric', 'aria-label': t('config.warmupMaxProbes'), onChange: (e: { target?: { value?: string } }) => setDraft(e?.target?.value ?? '') }),
+			h(Button, { variant: 'default', size: 'sm', className: 'agy-btn', disabled: loadingAction === 'config:warmupMaxProbesPerRun' || !valid || String(num) === saved, onClick: () => void setCfg('warmupMaxProbesPerRun', num).then(() => setDraft(null)) }, t('config.save'))),
 	});
 }
 
 export function warmupConfigRows(props: WarmupConfigProps): unknown[] {
-	const { t, status, loadingAction, setCfg } = props;
-	const windows: Array<{ id: 'weekly' | '5h' | 'both'; label: string }> = [
-		{ id: 'weekly', label: t('config.warmupWindowWeekly') },
-		{ id: '5h', label: t('config.warmupWindow5h') },
-		{ id: 'both', label: t('config.warmupWindowBoth') },
-	];
-	const current = status.warmupWindows ?? 'weekly';
 	return [
-		h(Row, {
-			key: 'warmup-windows',
-			left: rowCaption(t('config.warmupWindows'), t('config.warmupWindowsDesc')),
-			right: segGroup(windows.map((w) => h(Button, {
-				key: w.id,
-				variant: current === w.id ? 'segActive' : 'seg',
-				disabled: loadingAction === 'config:warmupWindows',
-				onClick: () => void setCfg('warmupWindows', w.id),
-			}, w.label))),
-		}),
+		segRow(props, 'warmupWindows', 'config.warmupWindows', 'config.warmupWindowsDesc', props.status.warmupWindows ?? 'weekly', [
+			{ value: 'weekly', label: props.t('config.warmupWindowWeekly') },
+			{ value: '5h', label: props.t('config.warmupWindow5h') },
+			{ value: 'both', label: props.t('config.warmupWindowBoth') },
+		], { rowKey: 'warmup-windows' }),
 		h(modelsRow, { key: 'warmup-models', ...props }),
 		h(maxProbesRow, { key: 'warmup-max-probes', ...props }),
 	];

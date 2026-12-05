@@ -1,7 +1,3 @@
-// Account-pool action handlers. All writes go through the existing /pool/*
-// endpoints; busy state stays per-action so one action never disables every
-// control on the panel (see test/busy-scoping.test.ts).
-
 import type { ManagedAccount } from '../../common/pool-types.ts';
 import type { QuotaFamily } from '../../common/quota-bench.ts';
 import { postPool } from '../api.ts';
@@ -22,7 +18,6 @@ export interface AccountsDeps {
 	setEditingAliasId: (id: string | null) => void;
 	setOptimisticActiveByFamily: (updater: (prev: Partial<Record<QuotaFamily, string>>) => Partial<Record<QuotaFamily, string>>) => void;
 }
-
 export interface AccountActions {
 	reorderAccounts: (newIds: string[]) => Promise<void>;
 	moveAccount: (accId: string, delta: number) => Promise<void>;
@@ -36,238 +31,100 @@ export interface AccountActions {
 	clearCooldown: (id?: string, family?: QuotaFamily) => Promise<void>;
 }
 
-export function useAccounts(deps: AccountsDeps): AccountActions {
-	const actionFailed = (): void => {
-		deps.showToast(deps.t('api.genericError'), 'error');
+type RunPool = (busy: string, op: string, body: Record<string, unknown>, onOk: (res: any) => Promise<void> | void) => Promise<void>;
+
+function createRunner(deps: AccountsDeps): { run: RunPool; fail: () => void } {
+	const { refresh, showToast, setLoadingAction, t } = deps;
+	const fail = () => showToast(t('api.genericError'), 'error');
+	const run: RunPool = async (busy, op, body, onOk) => {
+		setLoadingAction(busy);
+		try {
+			const res = await postPool(op, body);
+			if (res === null || res?.ok === false) { fail(); return; }
+			await refresh();
+			await onOk(res);
+		} finally { setLoadingAction(null); }
 	};
-	return {
-		...reorderActions(deps, actionFailed),
-		...lifecycleActions(deps, actionFailed),
-		...quotaActions(deps, actionFailed),
-	};
+	return { run, fail };
 }
 
-function reorderActions(
-	deps: AccountsDeps,
-	actionFailed: () => void,
-): Pick<AccountActions, 'reorderAccounts' | 'moveAccount'> {
-	const { status, refresh, showToast, setLoadingAction, t } = deps;
+export function useAccounts(deps: AccountsDeps): AccountActions {
+	const { status, refresh, showToast, setLoadingAction, t, proxyInputs, setEditingProxyId, aliasInputs, setEditingAliasId, setOptimisticActiveByFamily } = deps;
+	const { run, fail } = createRunner(deps);
 
-	const reorderAccounts = async (newIds: string[]): Promise<void> => {
-		setLoadingAction('pool:reorder');
-		const res = await postPool('reorder', { ids: newIds });
-		setLoadingAction(null);
-		if (res && res.ok) {
-			await refresh();
-			showToast(t('account.reordered'), 'success');
-		} else {
-			actionFailed();
-		}
-	};
-
+	const reorderAccounts = (ids: string[]) => run('pool:reorder', 'reorder', { ids }, () => showToast(t('account.reordered'), 'success'));
 	const moveAccount = async (accId: string, delta: number): Promise<void> => {
 		const ids = (status?.pool?.accounts ?? []).map((a) => a.id);
-		const idx = ids.indexOf(accId);
-		if (idx === -1) return;
-		const newIdx = idx + delta;
-		if (newIdx < 0 || newIdx >= ids.length) return;
+		const idx = ids.indexOf(accId), next = idx + delta;
+		if (idx === -1 || next < 0 || next >= ids.length) return;
 		const [moved] = ids.splice(idx, 1);
-		if (moved) ids.splice(newIdx, 0, moved);
+		if (moved) ids.splice(next, 0, moved);
 		await reorderAccounts(ids);
 	};
 
-	return { reorderAccounts, moveAccount };
-}
-
-function lifecycleActions(
-	deps: AccountsDeps,
-	actionFailed: () => void,
-): Pick<AccountActions, 'setActiveAccount' | 'removeAccount' | 'toggleAccountEnabled' | 'saveAlias'> {
-	const { refresh, showToast, setLoadingAction, t, setOptimisticActiveByFamily, aliasInputs, setEditingAliasId } = deps;
-
 	const saveAlias = async (id: string): Promise<void> => {
 		const alias = (aliasInputs[id] ?? '').trim();
-		if (alias === '') {
-			// An empty label would leave the card nameless; keep the editor open.
-			showToast(t('account.renameEmpty'), 'error');
-			return;
-		}
+		if (alias === '') { showToast(t('account.renameEmpty'), 'error'); return; }
 		setLoadingAction(`alias:${id}`);
 		try {
 			const res = await postPool('alias', { id, alias });
-			if (res === null || res?.ok === false) {
-				actionFailed();
-				return;
-			}
-			await refresh();
-			setEditingAliasId(null);
-			showToast(t('account.renamed'), 'success');
-		} finally {
-			setLoadingAction(null);
-		}
+			if (res === null || res?.ok === false) { fail(); return; }
+			await refresh(); setEditingAliasId(null); showToast(t('account.renamed'), 'success');
+		} finally { setLoadingAction(null); }
 	};
 
 	const setActiveAccount = async (id: string, family: QuotaFamily = 'google'): Promise<void> => {
 		setOptimisticActiveByFamily((prev) => ({ ...prev, [family]: id }));
 		setLoadingAction(`active:${id}:${family}`);
-		const clearOpt = () => {
-			setOptimisticActiveByFamily((prev) => {
-				if (prev[family] !== id) return prev;
-				const next = { ...prev };
-				delete next[family];
-				return next;
-			});
-		};
+		const clearOpt = () => setOptimisticActiveByFamily((prev) => {
+			if (prev[family] !== id) return prev;
+			const next = { ...prev }; delete next[family]; return next;
+		});
 		try {
 			const res = await postPool('set-active', { id, family });
-			if (res && res.ok) {
-				await refresh();
-				showToast(t('account.activeSet'), 'success');
-			} else {
-				clearOpt();
-				showToast(res?.error || t('account.activeSetFailed'), 'error');
-			}
-		} catch {
-			clearOpt();
-			showToast(t('account.activeSetFailed'), 'error');
-		} finally {
-			clearOpt();
-			setLoadingAction(null);
-		}
+			if (res?.ok) { await refresh(); showToast(t('account.activeSet'), 'success'); }
+			else { clearOpt(); showToast(res?.error || t('account.activeSetFailed'), 'error'); }
+		} catch { clearOpt(); showToast(t('account.activeSetFailed'), 'error'); }
+		finally { clearOpt(); setLoadingAction(null); }
 	};
 
-	const removeAccount = async (id: string, alias: string): Promise<void> => {
-		setLoadingAction(`remove:${id}`);
-		const res = await postPool('remove', { id });
-		if (res === null || res?.ok === false) {
-			setLoadingAction(null);
-			actionFailed();
-			return;
-		}
-		await refresh();
-		setLoadingAction(null);
-		showToast(t('account.removed', { alias }), 'info');
-	};
+	const removeAccount = (id: string, alias: string) =>
+		run(`remove:${id}`, 'remove', { id }, () => showToast(t('account.removed', { alias }), 'info'));
 
-	const toggleAccountEnabled = async (acc: ManagedAccount): Promise<void> => {
-		const nextState = !acc.enabled;
-		setLoadingAction(`enable:${acc.id}`);
-		const res = await postPool('enable', { id: acc.id, enabled: nextState });
-		if (res === null || res?.ok === false) {
-			setLoadingAction(null);
-			actionFailed();
-			return;
-		}
-		await refresh();
-		setLoadingAction(null);
-		const accounts = deps.status?.pool?.accounts ?? [];
-		const displayAlias = accountDisplayAlias(deps.t as unknown as AliasTranslator, acc, accounts.indexOf(acc));
-		showToast(t(nextState ? 'account.enabledToast' : 'account.disabledToast', { alias: displayAlias }), 'success');
-	};
-
-	return { setActiveAccount, removeAccount, toggleAccountEnabled, saveAlias };
-}
-
-function quotaActions(
-	deps: AccountsDeps,
-	actionFailed: () => void,
-): Pick<AccountActions, 'refreshQuota' | 'warmupAccount' | 'saveProxy' | 'clearCooldown'> {
-	const { refresh, showToast, setLoadingAction, t, proxyInputs, setEditingProxyId } = deps;
-
-
-	const refreshQuota = async (id?: string): Promise<void> => {
-		setLoadingAction(id ? `refresh:${id}` : 'refresh:all');
-		try {
-			const res = await postPool('refresh-quota', { id });
-			if (res === null || res?.ok === false) {
-				actionFailed();
-				return;
-			}
-			await refresh();
-			// The host answers `alreadyRunning` when this key was still in flight.
-			// Saying "已开始刷新" then was a lie: the click did nothing for up to
-			// QUOTA_REFRESH_DEDUP_MS, which is why a slow pool looked stuck.
-			if (res?.alreadyRunning === true) {
-				showToast(t('quota.refreshInProgress'), 'info');
-				return;
-			}
-			// The host answers immediately and refreshes in the background; the
-			// 3s status poll delivers the new numbers. Saying "refreshed" here
-			// used to be a lie (and the old blocking request left the spinner
-			// spinning for the whole network cascade).
-			showToast(res?.pending === true ? t('quota.refreshStarted') : t('quota.refreshed'), res?.pending === true ? 'info' : 'success');
-		} finally {
-			setLoadingAction(null);
-		}
-	};
-
-	const warmupAccount = async (id?: string): Promise<void> => {
-		setLoadingAction(id ? `warmup:${id}` : 'warmup:all');
-		try {
-			const res = await postPool('warmup', {
-				...(id ? { id } : { all: true }),
-				force: false,
-				ignoreFailureBackoff: true,
-			});
-			if (res === null || res?.ok === false) {
-				actionFailed();
-				return;
-			}
-			await refresh();
-			if (res?.alreadyRunning === true) {
-				showToast(t('warmup.alreadyRunning'), 'info');
-				return;
-			}
-			if (res?.pending === true) {
-				showToast(t('warmup.started'), 'info');
-				return;
-			}
-			const results: any[] = Array.isArray(res.results) ? res.results : [];
-			const skippedCount = results.filter((r) => r.skipped).length;
-			const successCount = results.filter((r) => r.success && !r.skipped).length;
-			const failedCount = results.length - skippedCount - successCount;
-			if (successCount > 0) {
-				showToast(id ? t('warmup.success') : t('warmup.allSuccess'), 'success');
-			} else if (skippedCount > 0 && failedCount === 0) {
-				showToast(t('warmup.skipped'), 'info');
-			} else {
-				actionFailed();
-			}
-		} finally {
-			setLoadingAction(null);
-		}
-	};
-
-	const saveProxy = async (id: string): Promise<void> => {
-		setLoadingAction(`proxy:${id}`);
-		const proxyUrl = proxyInputs[id];
-		const res = await postPool('proxy', { id, proxyUrl });
-		if (res === null || res?.ok === false) {
-			setLoadingAction(null);
-			actionFailed();
-			return;
-		}
-		setEditingProxyId(null);
-		await refresh();
-		setLoadingAction(null);
-		showToast(t('proxy.saved'), 'success');
-	};
-
-	const clearCooldown = async (id?: string, family?: QuotaFamily): Promise<void> => {
-		setLoadingAction(`clearCooldown:${id ?? 'all'}:${family ?? 'all'}`);
-		const res = await postPool('clear-cooldown', {
-			...(id ? { id } : {}),
-			...(family ? { family } : {}),
+	const toggleAccountEnabled = (acc: ManagedAccount) => {
+		const enabled = !acc.enabled;
+		return run(`enable:${acc.id}`, 'enable', { id: acc.id, enabled }, () => {
+			const accounts = status?.pool?.accounts ?? [];
+			const alias = accountDisplayAlias(t as unknown as AliasTranslator, acc, accounts.indexOf(acc));
+			showToast(t(enabled ? 'account.enabledToast' : 'account.disabledToast', { alias }), 'success');
 		});
-		if (res === null || res?.ok === false) {
-			setLoadingAction(null);
-			actionFailed();
-			return;
-		}
-		await refresh();
-		setLoadingAction(null);
-		showToast(t('account.clearCooldownDone'), 'success');
 	};
 
-	return { refreshQuota, warmupAccount, saveProxy, clearCooldown };
+	const refreshQuota = (id?: string) => run(id ? `refresh:${id}` : 'refresh:all', 'refresh-quota', { id }, (res) => {
+		if (res?.alreadyRunning === true) { showToast(t('quota.refreshInProgress'), 'info'); return; }
+		showToast(res?.pending === true ? t('quota.refreshStarted') : t('quota.refreshed'), res?.pending === true ? 'info' : 'success');
+	});
+
+	const warmupAccount = (id?: string) => run(id ? `warmup:${id}` : 'warmup:all', 'warmup', { ...(id ? { id } : { all: true }), force: false, ignoreFailureBackoff: true }, (res) => {
+		if (res?.alreadyRunning === true) { showToast(t('warmup.alreadyRunning'), 'info'); return; }
+		if (res?.pending === true) { showToast(t('warmup.started'), 'info'); return; }
+		const list: any[] = Array.isArray(res.results) ? res.results : [];
+		const skipped = list.filter((r) => r.skipped).length;
+		const ok = list.filter((r) => r.success && !r.skipped).length;
+		if (ok > 0) showToast(id ? t('warmup.success') : t('warmup.allSuccess'), 'success');
+		else if (skipped > 0 && list.length === skipped) showToast(t('warmup.skipped'), 'info');
+		else fail();
+	});
+
+	const saveProxy = (id: string) => run(`proxy:${id}`, 'proxy', { id, proxyUrl: proxyInputs[id] }, () => {
+		setEditingProxyId(null); showToast(t('proxy.saved'), 'success');
+	});
+
+	const clearCooldown = (id?: string, family?: QuotaFamily) => run(
+		`clearCooldown:${id ?? 'all'}:${family ?? 'all'}`, 'clear-cooldown',
+		{ ...(id ? { id } : {}), ...(family ? { family } : {}) },
+		() => showToast(t('account.clearCooldownDone'), 'success'),
+	);
+
+	return { reorderAccounts, moveAccount, setActiveAccount, removeAccount, toggleAccountEnabled, refreshQuota, warmupAccount, saveProxy, saveAlias, clearCooldown };
 }

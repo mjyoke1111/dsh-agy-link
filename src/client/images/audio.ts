@@ -1,21 +1,24 @@
-// Inline audio player enhancer for local audio file links rendered in DSH chat.
 import { translateOr } from '../i18n-bridge.ts';
-import {
-  buildMediaUrl,
-  openInSystem,
-  probeMediaError,
-  shouldUseBuiltInMediaOnly,
-  triggerBrowserDownload,
-} from './media.ts';
+import { buildMediaUrl, fileNameOf, openInSystem, pickHrefPath, probeMediaError, shouldUseBuiltInMediaOnly, triggerBrowserDownload } from './media.ts';
 import { canOpenLightboxSidebar, openLightboxSidebar, showToast } from './lightbox.ts';
+
+const AUDIO_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
+
+function cardBtn(cls: string, action: string, label: string, onClick: () => void): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = cls;
+  b.dataset.agyAction = action;
+  b.textContent = label;
+  b.onclick = (e) => { e.stopPropagation(); onClick(); };
+  return b;
+}
 
 export function enhanceAudioLink(link: HTMLAnchorElement, rawHref: string, resolvedHref: string): void {
   link.dataset.agyAudioEnhanced = 'true';
-  const pathToUse = rawHref.startsWith('file://')
-    ? rawHref
-    : (resolvedHref.startsWith('file://') ? resolvedHref : (rawHref || resolvedHref));
+  const pathToUse = pickHrefPath(rawHref, resolvedHref);
   const mediaUrl = buildMediaUrl(pathToUse);
-  const fileName = (pathToUse.split(/[/\\]/).pop() || link.textContent || 'Audio').trim();
+  const fileName = fileNameOf(pathToUse, link.textContent || 'Audio');
 
   if (!link.querySelector('.agy-audio-link-icon')) {
     const badge = document.createElement('span');
@@ -23,31 +26,24 @@ export function enhanceAudioLink(link: HTMLAnchorElement, rawHref: string, resol
     badge.setAttribute('role', 'button');
     badge.setAttribute('tabindex', '0');
     badge.title = translateOr('audio.toggleTitle', 'Play/toggle audio player ({name})', { name: fileName });
-    badge.innerHTML = '<span class="agy-image-chip-icon"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span><span class="agy-image-chip-text">' + translateOr('audio.listenChip', 'Listen') + '</span>';
-    const togglePlayer = (e: Event) => {
+    badge.innerHTML = `<span class="agy-image-chip-icon">${AUDIO_SVG}</span><span class="agy-image-chip-text">${translateOr('audio.listenChip', 'Listen')}</span>`;
+    const toggle = (e: Event) => {
       e.preventDefault();
       e.stopPropagation();
       const next = link.nextElementSibling as HTMLElement | null;
-      if (next && next.classList.contains('agy-audio-card')) {
-        next.style.display = next.style.display === 'none' ? 'flex' : 'none';
-      }
+      if (next?.classList.contains('agy-audio-card')) next.style.display = next.style.display === 'none' ? 'flex' : 'none';
     };
-    badge.onclick = togglePlayer;
-    badge.onkeydown = (e) => {
-      if (e.key === 'Enter' || e.key === ' ') togglePlayer(e);
-    };
+    badge.onclick = toggle;
+    badge.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') toggle(e); };
     link.appendChild(badge);
   }
 
-  const next = link.nextElementSibling as HTMLElement | null;
-  if (next && next.classList.contains('agy-audio-card')) return;
+  if (link.nextElementSibling?.classList.contains('agy-audio-card')) return;
 
   const card = document.createElement('div');
   card.className = 'agy-audio-card';
-
   const header = document.createElement('div');
   header.className = 'agy-audio-card-head';
-
   const title = document.createElement('span');
   title.className = 'agy-audio-card-title';
   title.textContent = fileName;
@@ -55,54 +51,20 @@ export function enhanceAudioLink(link: HTMLAnchorElement, rawHref: string, resol
 
   const actions = document.createElement('div');
   actions.className = 'agy-audio-card-actions';
-
   if (canOpenLightboxSidebar()) {
-    const sidebarBtn = document.createElement('button');
-    sidebarBtn.type = 'button';
-    sidebarBtn.className = 'agy-audio-card-btn';
-    sidebarBtn.dataset.agyAction = 'sidebar';
-    sidebarBtn.textContent = translateOr('audio.sidebarBtn', 'Sidebar');
-    sidebarBtn.onclick = (e) => {
-      e.stopPropagation();
-      if (openLightboxSidebar(pathToUse)) {
-        showToast(translateOr('file.openedInSidebar', 'Opened in the sidebar: {name}', { name: fileName }));
-      }
-    };
-    actions.appendChild(sidebarBtn);
+    actions.appendChild(cardBtn('agy-audio-card-btn', 'sidebar', translateOr('audio.sidebarBtn', 'Sidebar'), () => {
+      if (openLightboxSidebar(pathToUse)) showToast(translateOr('file.openedInSidebar', 'Opened in the sidebar: {name}', { name: fileName }));
+    }));
   }
-
-  const downloadBtn = document.createElement('button');
-  downloadBtn.type = 'button';
-  downloadBtn.className = 'agy-audio-card-btn';
-  downloadBtn.dataset.agyAction = 'download';
-  downloadBtn.textContent = translateOr('audio.downloadBtn', 'Download');
-  downloadBtn.onclick = (e) => {
-    e.stopPropagation();
-    triggerBrowserDownload(pathToUse, fileName);
-  };
-  actions.appendChild(downloadBtn);
-
+  actions.appendChild(cardBtn('agy-audio-card-btn', 'download', translateOr('audio.downloadBtn', 'Download'), () => triggerBrowserDownload(pathToUse, fileName)));
   if (!shouldUseBuiltInMediaOnly()) {
-    const revealBtn = document.createElement('button');
-    revealBtn.type = 'button';
-    revealBtn.className = 'agy-audio-card-open';
-    revealBtn.dataset.agyAction = 'open';
-    revealBtn.textContent = translateOr('audio.openBtn', 'Open');
-    revealBtn.onclick = (e) => {
-      e.stopPropagation();
-      openInSystem(pathToUse, true).then((res) => {
-        if (!res.ok) {
-          showToast(translateOr('file.openFailed', 'Could not open: {error}', {
-            error: res.error || translateOr('file.notFound', 'file not found'),
-          }));
-        }
+    actions.appendChild(cardBtn('agy-audio-card-open', 'open', translateOr('audio.openBtn', 'Open'), () => {
+      void openInSystem(pathToUse, true).then((res) => {
+        if (!res.ok) showToast(translateOr('file.openFailed', 'Could not open: {error}', { error: res.error || translateOr('file.notFound', 'file not found') }));
       });
-    };
-    actions.appendChild(revealBtn);
+    }));
   }
-
-  header.appendChild(title);
-  header.appendChild(actions);
+  header.append(title, actions);
 
   const audio = document.createElement('audio');
   audio.className = 'agy-audio-player';
@@ -113,20 +75,13 @@ export function enhanceAudioLink(link: HTMLAnchorElement, rawHref: string, resol
   const errEl = document.createElement('div');
   errEl.className = 'agy-audio-card-err';
   errEl.style.display = 'none';
-
   audio.onerror = () => {
     errEl.style.display = 'block';
     errEl.textContent = translateOr('lightbox.unavailableTitle', 'Preview unavailable');
-    void probeMediaError(mediaUrl).then((reason) => {
-      if (card.isConnected) errEl.textContent = reason;
-    });
+    void probeMediaError(mediaUrl).then((reason) => { if (card.isConnected) errEl.textContent = reason; });
   };
-  audio.onloadedmetadata = () => {
-    errEl.style.display = 'none';
-  };
+  audio.onloadedmetadata = () => { errEl.style.display = 'none'; };
 
-  card.appendChild(header);
-  card.appendChild(audio);
-  card.appendChild(errEl);
+  card.append(header, audio, errEl);
   link.insertAdjacentElement('afterend', card);
 }
