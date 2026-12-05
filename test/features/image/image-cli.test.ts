@@ -125,7 +125,7 @@ test('an unknown flag exits 2 with the usage text', async () => {
   const r = await run(['-p', 'x', '--nope'])
   assert.equal(r.code, 2)
   assert.match(r.err, /unknown argument: --nope/)
-  assert.match(r.err, /用法/)
+  assert.match(r.err, /Usage:/)
 })
 
 test('a flag missing its value degrades to an empty prompt (exit 2)', async () => {

@@ -1,8 +1,8 @@
-// The header has ONE entry for orchestration + live subagents (the 编排 chip),
-// and the 编排 page explains a host without its route instead of spinning.
+// The header has ONE entry for orchestration + live subagents (the Orchestration chip),
+// and the Orchestration page explains a host without its route instead of spinning.
 //
-// Regression for the v0.6.107 report: "编排" and the "● 2" count pill sat side by
-// side and both opened the same page, and the page read "正在读取编排状态…"
+// Regression for the v0.6.107 report: the Orchestration chip and the "● 2" count pill sat side by
+// side and both opened the same page, and the page stayed on "Loading orchestration state…"
 // forever because the running DSH host predated the /orchestration route.
 import '../helpers/client-render.ts'
 import { React } from '../helpers/client-render.ts'
@@ -114,7 +114,7 @@ function stubFetch(handler: (url: string) => { ok: boolean; status: number; json
   return urls
 }
 
-test('header: with a right Sidebar the 编排 chip is the one entry and carries the live count; the count pill is gone', async () => {
+test('header: with a right Sidebar the Orchestration chip is the one entry and carries the live count; the count pill is gone', async () => {
   installDom()
   const opened: string[] = []
   setServicesContext({ sidebarRight: { openTab: (kind: string) => { opened.push(kind) } } })
@@ -125,18 +125,18 @@ test('header: with a right Sidebar the 编排 chip is the one entry and carries 
     h(SubagentControl, { t: ((k: string) => k) as never, items: [running('a'), running('b')] }),
   ))
   const chip = view.container.querySelector('.agy-orchestration-btn') as HTMLElement | null
-  assert.ok(chip, 'the 编排 chip renders')
-  assert.match(chip!.textContent ?? '', /编排/)
+  assert.ok(chip, 'the Orchestration chip renders')
+  assert.match(chip!.textContent ?? '', /Orchestration/)
   assert.match(chip!.textContent ?? '', /2/, 'the chip shows the live count even before any snapshot')
   assert.equal(view.container.querySelector('.agy-subagent-chain'), null, 'no second count pill next to it')
   assert.equal(view.container.querySelectorAll('button').length, 1, 'exactly one header button')
 
   await act(() => { chip!.click() })
-  assert.deepEqual(opened, ['agy-orchestration'], 'the one button opens the 编排 page')
+  assert.deepEqual(opened, ['agy-orchestration'], 'the one button opens the Orchestration page')
   await view.unmount()
 })
 
-test('header: without a right Sidebar there is no 编排 chip and the count pill keeps its popover', async () => {
+test('header: without a right Sidebar there is no Orchestration chip and the count pill keeps its popover', async () => {
   installDom()
   setServicesContext({})
   stubFetch(() => ({ ok: false, status: 404, json: async () => ({}) }))
@@ -163,7 +163,7 @@ test('header: once a snapshot arrives the chip names the seat and shows the larg
   await act(async () => { await wait(20) })
   const chip = view.container.querySelector('.agy-orchestration-btn') as HTMLElement | null
   assert.ok(chip)
-  assert.match(chip!.textContent ?? '', /规划/, 'the active seat label')
+  assert.match(chip!.textContent ?? '', /Planner/, 'the active seat label')
   assert.match(chip!.textContent ?? '', /orchestrator neon/)
   assert.match(chip!.textContent ?? '', /3/, 'the live tracker count wins over the snapshot (0 subagents)')
   await view.unmount()
@@ -179,16 +179,16 @@ test('page: a host without the route gets an explanation instead of an endless s
   t.mock.timers.enable({ apis: ['setTimeout'] })
   try {
     const view = await mount(h(OrchestrationPanel, { sessionId: 's1' }))
-    assert.match(view.container.textContent ?? '', /正在读取编排状态/)
+    assert.match(view.container.textContent ?? '', /Loading orchestration state/)
     for (let i = 1; i < UNAVAILABLE_AFTER_FAILURES; i++) {
       t.mock.timers.tick(5_000)
       await act(async () => { await wait(5) })
     }
     assert.equal(urls.length, UNAVAILABLE_AFTER_FAILURES, 'one request per poll')
     const text = view.container.textContent ?? ''
-    assert.match(text, /读取编排状态失败/)
-    assert.match(text, /重启 DSH/)
-    assert.equal(text.includes('正在读取编排状态'), false, 'the spinner is gone')
+    assert.match(text, /Failed to load orchestration state/)
+    assert.match(text, /Restart DSH/)
+    assert.equal(text.includes('Loading orchestration state'), false, 'the spinner is gone')
 
     // Retry: back to loading, and a host that now answers shows the seats.
     answering = true
@@ -196,9 +196,9 @@ test('page: a host without the route gets an explanation instead of an endless s
     assert.ok(retry, 'a retry button')
     await act(async () => { retry!.click(); await wait(20) })
     const recovered = view.container.textContent ?? ''
-    assert.equal(recovered.includes('读取编排状态失败'), false)
+    assert.equal(recovered.includes('Failed to load orchestration state'), false)
     assert.match(recovered, /orchestrator neon/)
-    assert.match(recovered, /规划|planner/)
+    assert.match(recovered, /Planner|planner/)
     await view.unmount()
   } finally {
     t.mock.timers.reset()
@@ -212,7 +212,7 @@ test('page: a host that answers renders the snapshot at once', async () => {
   const view = await mount(h(OrchestrationPanel, { sessionId: 's1' }))
   await act(async () => { await wait(20) })
   const text = view.container.textContent ?? ''
-  assert.equal(text.includes('正在读取编排状态'), false)
+  assert.equal(text.includes('Loading orchestration state'), false)
   assert.match(text, /orchestrator neon/)
   await view.unmount()
 })
@@ -260,8 +260,8 @@ test('issue #269: a host answering disabled stops the poll loop and is never rep
     }
     assert.equal(urls.length, 1, 'one request is enough: a disabled host is not polled again')
     const text = view.container.textContent ?? ''
-    assert.equal(text.includes('读取编排状态失败'), false, 'disabled is a state, not a failure')
-    assert.equal(text.includes('正在读取编排状态'), false, 'and not an endless spinner either')
+    assert.equal(text.includes('Failed to load orchestration state'), false, 'disabled is a state, not a failure')
+    assert.equal(text.includes('Loading orchestration state'), false, 'and not an endless spinner either')
     await view.unmount()
   } finally {
     disposeStatusPolling()
@@ -288,12 +288,12 @@ test('issue #258: Background Task items do not count as subagents, and showOrche
     assert.ok(view.container.querySelector('.agy-orchestration-btn'), 'orchestration button visible when enabled')
     assert.equal(view.container.querySelector('.agy-subagent-chain'), null, 'pill stays hidden while orchestration button owns header')
 
-    // Hide orchestration: 编排 button disappears and SubagentControl counts ONLY real subagent (1, excluding Background Task).
+    // Hide orchestration: Orchestration button disappears and SubagentControl counts ONLY real subagent (1, excluding Background Task).
     await act(async () => {
       publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true, showOrchestration: false, nativeSubagents: true })
       await Promise.resolve()
     })
-    assert.equal(view.container.querySelector('.agy-orchestration-btn'), null, 'showOrchestration=false hides 编排 button')
+    assert.equal(view.container.querySelector('.agy-orchestration-btn'), null, 'showOrchestration=false hides Orchestration button')
     const pill = view.container.querySelector('.agy-subagent-chain') as HTMLElement | null
     assert.ok(pill, 'real subagent pill appears when orchestration UI is hidden')
     assert.match(pill!.textContent ?? '', /^●1$/)

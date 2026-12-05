@@ -219,7 +219,7 @@ export class QuotaService {
     const bin = this.cliDeps.bin?.()
     if (!bin) return null
     // The CLI path is anti-ban-preferred, but a probe that keeps timing out
-    // must not make every "同步" click pay 19s before the REST fallback runs.
+    // must not make every "Sync" click pay 19s before the REST fallback runs.
     // Skip it for a while after a failure, per account.
     if (Date.now() < (this.cliUsageSkipUntil.get(account.id) ?? 0)) return null
     const isIsolated = Boolean(account.dir && !account.systemHome)
@@ -508,7 +508,7 @@ export class QuotaService {
     }
   }
 
-  /** Account ids with a quota refresh in flight (the console renders "同步中" from this). */
+  /** Account ids with a quota refresh in flight (the console renders "Syncing..." from this). */
   refreshingAccounts(): string[] {
     return [...this.refreshingCounts.keys()]
   }
@@ -557,7 +557,7 @@ export class QuotaService {
   }
 
   /**
-   * Fast self-heal for 需重新登录 flags (2-minute timer, 2m → 30m back-off):
+   * Fast self-heal for "Sign in again required" flags (2-minute timer, 2m → 30m back-off):
    * a false positive clears in one request, a dead login backs off.
    */
   async reverifyFlaggedAccounts(): Promise<void> {

@@ -47,7 +47,7 @@ export interface PoolAdminDeps {
 }
 
 export class PoolAdmin {
-  /** 需重新登录 flag lifecycle (mark / confirm / clear / heal / back-off). */
+  /** "Sign in again required" flag lifecycle (mark / confirm / clear / heal / back-off). */
   private readonly authFlags: AccountAuthFlags
 
   constructor(private readonly deps: PoolAdminDeps) {
@@ -281,7 +281,7 @@ export class PoolAdmin {
   /**
    * Record the account a run ACTUALLY used, scoped to its model family.
    *
-   * Family-scoped on purpose: the console's per-family "当前使用" badge must
+   * Family-scoped on purpose: the console's per-family "In use" badge must
    * describe reality, and an Argon turn on account X must not rewrite the
    * Gemini pointer (or the global `lastActiveAccountId`). Before this, an
    * unpinned family showed a *predicted* account as "in use" while the live
@@ -306,7 +306,7 @@ export class PoolAdmin {
   }
 
   /**
-   * Manually pin the active slot for one family (console per-family "设为当前").
+   * Manually pin the active slot for one family (console per-family "Set active").
    * Family-scoped except when Argon shares the Gemini Models bucket (links `google` <-> `argon`).
    */
   setActiveAccount(id: string, family: ModelFamily = 'google'): boolean {

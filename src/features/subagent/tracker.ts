@@ -118,13 +118,13 @@ function stringArg(obj: Record<string, unknown>, ...keys: string[]): string {
 
 export function formatSubagentAction(role: string, tool: string, rawArgs: unknown): string {
   const args = parseJsonObj(rawArgs)
-  const prefix = `[子代理 · ${role}]`
+  const prefix = `[Subagent · ${role}]`
   switch (tool) {
     case 'view_file':
     case 'read_file': {
       const p = stringArg(args, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath', 'targetFile')
       const name = p ? basename(p.replace(/\\/g, '/')) : ''
-      return `${prefix} 正在查阅文件: ${name || p || 'file'}`
+      return `${prefix} Reading file: ${name || p || 'file'}`
     }
     case 'edit_file':
     case 'replace_file_content':
@@ -132,50 +132,50 @@ export function formatSubagentAction(role: string, tool: string, rawArgs: unknow
     case 'create_file': {
       const p = stringArg(args, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath')
       const name = p ? basename(p.replace(/\\/g, '/')) : ''
-      return `${prefix} 正在修改/创建文件: ${name || p || 'file'}`
+      return `${prefix} Editing/creating file: ${name || p || 'file'}`
     }
     case 'search_web':
     case 'web_search': {
       const q = stringArg(args, 'query', 'Query', 'q')
-      return `${prefix} 正在检索网络: "${q.slice(0, 80)}"`
+      return `${prefix} Searching web: "${q.slice(0, 80)}"`
     }
     case 'grep_search':
     case 'find_by_name': {
       const q = stringArg(args, 'pattern', 'Pattern', 'query', 'Query', 'filename', 'Target')
-      return `${prefix} 正在检索代码: "${q.slice(0, 60)}"`
+      return `${prefix} Searching code: "${q.slice(0, 60)}"`
     }
     case 'list_dir':
     case 'ls': {
       const p = stringArg(args, 'Path', 'path', 'Directory', 'dir')
-      return `${prefix} 正在浏览目录: ${p || '.'}`
+      return `${prefix} Listing directory: ${p || '.'}`
     }
     case 'run_command':
     case 'bash':
     case 'execute_command': {
       const summary = stringArg(args, 'toolSummary', 'description', 'Description')
       const cmd = stringArg(args, 'CommandLine', 'command_line', 'command', 'cmd')
-      return `${prefix} 正在执行终端命令: ${summary || cmd.slice(0, 70)}`
+      return `${prefix} Running command: ${summary || cmd.slice(0, 70)}`
     }
     case 'generate_image': {
       const p = stringArg(args, 'prompt', 'Prompt', 'image_name')
-      return `${prefix} 正在生成参考图像: ${p.slice(0, 60)}`
+      return `${prefix} Generating reference image: ${p.slice(0, 60)}`
     }
     case 'send_message': {
-      return `${prefix} 阶段调研完成，正在向主代理提交报告`
+      return `${prefix} Phase complete, reporting back to main agent`
     }
     case 'invoke_subagent': {
       const r = stringArg(args, 'Role', 'role', 'TypeName', 'typeName')
-      return `${prefix} 启动协同专员: ${r || 'subagent'}`
+      return `${prefix} Spawning subagent: ${r || 'subagent'}`
     }
     case 'manage_subagents': {
       const a = stringArg(args, 'Action', 'action')
-      return `${prefix} 正在协调子代理状态 (${a || 'status'})`
+      return `${prefix} Managing subagent state (${a || 'status'})`
     }
     case 'schedule': {
-      return `${prefix} 设置后台定时任务`
+      return `${prefix} Scheduling background task`
     }
     default: {
-      return `${prefix} 执行操作: ${tool}`
+      return `${prefix} Running tool: ${tool}`
     }
   }
 }
@@ -267,7 +267,7 @@ export class SubagentTracker {
       this.active = false
       const stoppedAt = Date.now()
       // agy keeps a finished descriptor at ALIVE, so only the round ending proves it stopped.
-      for (const s of this.trackedSubagents.values()) if (!s.terminal) { s.terminal = true; s.lastAt = stoppedAt; s.lastAction = '已结束（回合结束）' }
+      for (const s of this.trackedSubagents.values()) if (!s.terminal) { s.terminal = true; s.lastAt = stoppedAt; s.lastAction = 'Finished (turn ended)' }
       this.taskActivity.markAllStopped(stoppedAt)
       detachSubagentTracker(this.sessionKey, this)
       if (this.timer) { clearInterval(this.timer); this.timer = null }
@@ -293,7 +293,7 @@ export class SubagentTracker {
       this.pollParentTranscript()
       this.parentQuota.poll(this.brainDir, (hit) => {
         const key = `parent-retry-loop-${this.conversationId}`
-        this.emitSubagentEvent(key, '[主对话] 连续触发配额限流，正在中断重试...\n', hit)
+        this.emitSubagentEvent(key, '[Main turn] Repeated quota rate limits detected, aborting retries...\n', hit)
         this.opts.onQuotaExhausted?.(hit)
       })
       this.taskActivity.poll(this.brainDir, (ev) => {
@@ -339,8 +339,8 @@ export class SubagentTracker {
         const role = roleMatch?.[1]?.trim()
         const model = extractQuotaErrorModel(o.content)
         const resetMs = parseResetDurationMs(o.content)
-        const prefix = role ? `[子代理 · ${role}]` : '[子代理]'
-        this.emitSubagentEvent(qKey, `${prefix} 额度已用尽，正在准备切换账号...\n`, o)
+        const prefix = role ? `[Subagent · ${role}]` : '[Subagent]'
+        this.emitSubagentEvent(qKey, `${prefix} Quota exhausted, preparing to switch accounts...\n`, o)
         this.opts.onQuotaExhausted?.({
           source: 'parent-system-message',
           errorText: o.content,
@@ -401,19 +401,19 @@ export class SubagentTracker {
             existing.state = rawState
             existing.terminal = true
             existing.lastAt = Date.now()
-            existing.lastAction = `已停止 (${rawState})`
+            existing.lastAction = `Stopped (${rawState})`
             const stateKey = `subagent-state-${subId}-${rawState}`
             if (baselineOnly) {
               this.seenStepKeys.add(stateKey)
             } else {
-              this.emitSubagentEvent(stateKey, `[子代理 · ${existing.role}] 协同专员已停止 (${rawState})\n`, obj)
+              this.emitSubagentEvent(stateKey, `[Subagent · ${existing.role}] Subagent stopped (${rawState})\n`, obj)
             }
           }
           continue
         }
 
         const desc = obj?.subagentDescriptor
-        const role = typeof desc?.role === 'string' && desc.role !== '' ? desc.role : '专员'
+        const role = typeof desc?.role === 'string' && desc.role !== '' ? desc.role : 'Worker'
         const typeName = typeof desc?.typeName === 'string' && desc.typeName !== '' ? desc.typeName : 'Subagent'
 
         const subBrainDir = findBrainDir(subId, this.accountHome) ?? join(bDir, '..', subId)
@@ -432,7 +432,7 @@ export class SubagentTracker {
           cursor: createTranscriptCursor(initialOffset),
           lines: 0,
           startedAt: descMtime, lastAt: descMtime,
-          lastAction: active ? `已启动协同专员 (${typeName})` : `未保持运行 (${rawState ?? 'unknown'})`,
+          lastAction: active ? `Started subagent (${typeName})` : `Not running (${rawState ?? 'unknown'})`,
         }
         this.trackedSubagents.set(subId, tracked)
 
@@ -441,7 +441,7 @@ export class SubagentTracker {
         if (baselineOnly) {
           this.seenStepKeys.add(spawnKey)
         } else if (active) {
-          this.emitSubagentEvent(spawnKey, `[子代理 · ${role}] 已启动协同专员 (${typeName})\n`, obj)
+          this.emitSubagentEvent(spawnKey, `[Subagent · ${role}] Started subagent (${typeName})\n`, obj)
         } else {
           this.seenStepKeys.add(spawnKey)
           // Even a subagent that terminated before the first poll can leave an
@@ -451,7 +451,7 @@ export class SubagentTracker {
           if (rawState !== undefined) {
             this.emitSubagentEvent(
               `subagent-state-${subId}-${rawState}`,
-              `[子代理 · ${role}] 协同专员未保持运行 (${rawState})\n`,
+              `[Subagent · ${role}] Subagent not running (${rawState})\n`,
               obj,
             )
           }
@@ -492,13 +492,13 @@ export class SubagentTracker {
           } else if (o.type === 'PLANNER_RESPONSE' && typeof o.content === 'string' && o.content.trim() !== '') {
             const firstLine = o.content.trim().split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 100)
             if (firstLine !== '') {
-              this.emitSubagentEvent(`${baseKey}-content`, `[子代理 · ${sub.role}] 阶段进展: ${firstLine}\n`, o)
+              this.emitSubagentEvent(`${baseKey}-content`, `[Subagent · ${sub.role}] Progress: ${firstLine}\n`, o)
             }
           }
         }
         if (isTerminalTranscriptStatus(o.status)) {
           if (!quotaOnly) {
-            this.emitSubagentEvent(`${baseKey}-status`, `[子代理 · ${sub.role}] 执行异常/中止 (${o.status})\n`, o)
+            this.emitSubagentEvent(`${baseKey}-status`, `[Subagent · ${sub.role}] Execution failed/aborted (${o.status})\n`, o)
           }
           if (
             /^(ERROR|FAILED)$/i.test(o.status.trim())
@@ -509,7 +509,7 @@ export class SubagentTracker {
             if (!this.seenStepKeys.has(qKey)) {
               const model = extractQuotaErrorModel(o.content)
               const resetMs = parseResetDurationMs(o.content)
-              this.emitSubagentEvent(qKey, `[子代理 · ${sub.role}] 额度已用尽，正在准备切换账号...\n`, o)
+              this.emitSubagentEvent(qKey, `[Subagent · ${sub.role}] Quota exhausted, preparing to switch accounts...\n`, o)
               this.opts.onQuotaExhausted?.({
                 source: 'subagent-transcript',
                 errorText: o.content,

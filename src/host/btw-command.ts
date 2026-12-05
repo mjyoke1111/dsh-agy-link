@@ -28,19 +28,6 @@ export interface ParsedBtwArgs {
   effort?: string
 }
 
-const HELP = [
-  '**/atw** — 不中断当前主回合、不写入主会话历史的旁路只读提问',
-  '- `/atw <问题>` — 发起旁路提问（主回合运行中亦可；答案流式显示在输入框上方 `/atw` 卡片）',
-  '- `/atw` — 打开或切回本会话的 `/atw` 卡片',
-  '- `/atw --new <问题>` — 开启新旁路线程（不沿用上一条 `/atw` 上下文）',
-  '- `/atw --wait <问题>` / `/atw --inline <问题>` — 同步等待完整答复并直接内联输出（适合移动端 DSH Go；也可配置 `btwInline: true` 默认开启）',
-  '- `/atw --card <问题>` — 强制使用网页浮动卡片模式（覆盖 `btwInline: true`）',
-  '- `/atw --model <id> --effort <low|medium|high> <问题>` — 临时指定模型/思考档',
-  '- `/atw copy` — 输出当前 `/atw` 答复全文',
-  '- `/atw dismiss` / `/atw clear` — 收起卡片 / 清空本会话 `/atw` 记录',
-  '- `/atw help` — 本说明',
-].join('\n')
-
 function ok(text?: string): CommandResult {
   return text === undefined ? { kind: 'success' } : { kind: 'success', text }
 }

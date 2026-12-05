@@ -8,6 +8,7 @@
 
 import { h, useEffect, useState, win, base, currentSessionId, type ClientContextLike } from './translate-context.ts'
 import { timedSignal, STATUS_TIMEOUT_MS } from './api.ts'
+import { translateOr } from './i18n-bridge.ts'
 import { isScrollActive, onScrollIdle } from './scroll-guard.ts'
 import { isUiVisible, useStatusSelector } from './status.ts'
 import { geminiMark } from './translate-card.ts'
@@ -218,13 +219,15 @@ function hideTip(): void {
 
 function tooltipText(props: Record<string, unknown> | undefined, key: string, fallback: string): string {
 	const fn = props?.t as ((k: string) => string) | undefined
-	if (typeof fn !== 'function') return fallback
-	try {
-		const value = fn(key)
-		return value === key ? fallback : value
-	} catch {
-		return fallback
+	if (typeof fn === 'function') {
+		try {
+			const value = fn(key)
+			if (typeof value === 'string' && value !== '' && value !== key) return value
+		} catch {
+			// fall through to bridge/English fallback
+		}
 	}
+	return translateOr(key, fallback)
 }
 
 /**
@@ -430,12 +433,12 @@ export const TranslateAction = (props?: Record<string, unknown>): unknown => {
 
 	const title =
 		state === 'working'
-			? tooltipText(props, 'tsl.translating', '翻译中…')
+			? tooltipText(props, 'tsl.translating', 'Translating…')
 			: state === 'error'
-				? tooltipText(props, 'tsl.retry', '重试')
+				? tooltipText(props, 'tsl.retry', 'Retry')
 				: state === 'done'
-					? tooltipText(props, 'tsl.done', '已生成译文')
-					: tooltipText(props, 'tsl.actionTip', '用 Gemini 把这条回复译成人话')
+					? tooltipText(props, 'tsl.done', 'Translation ready')
+					: tooltipText(props, 'tsl.actionTip', 'Rewrite this reply in plain language with Gemini')
 
 	const glyph =
 		state === 'working'

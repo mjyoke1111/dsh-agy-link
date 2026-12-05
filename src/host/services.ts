@@ -387,7 +387,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       for (const target of info.targets) {
         appendAcpNotice(target.sessionKey, {
           kind: 'acp-drain-aborted',
-          text: '因账号切换，旧账号上仍在运行的后台任务已被中止。\nBackground tasks on the previous account were stopped because the credential slot switched accounts.',
+          text: 'Background tasks on the previous account were stopped because the credential slot switched accounts.',
         })
       }
     },
@@ -422,7 +422,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       }
       return null
     },
-    // 方案 A: the ACP turn already produced its own report; write it straight
+    // Direct presentation: the ACP turn already produced its own report; write it straight
     // into the transcript so no model turn is spent repeating it.
     presentAcpReport: async (sessionId, text) => {
       const seq = await appendPluginRecordTo(sessionId, ACP_REPORT_RECORD_TYPE, { text, at: Date.now() })

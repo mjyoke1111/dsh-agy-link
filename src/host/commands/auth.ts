@@ -28,13 +28,13 @@ export async function handleAuth(deps: CommandDeps, ctx: CommandContext): Promis
     if (st.ok && st.url) {
       return ok([
         st.browserOpened
-          ? '**浏览器已打开 Google 授权页** — 批准访问后自动完成登录。'
-          : '**请手动打开下面的 URL 完成 Google 授权：**',
+          ? '**Google authorization page opened in your browser** — approve access to finish signing in automatically.'
+          : '**Open the URL below to complete Google authorization:**',
         '',
         st.url,
         '',
-        '授权后请在 30 秒内运行 `/agy auth-status` 检查登录结果。',
-        '备用：授权完成后运行 `/agy auth-code <授权码或完整回调URL>`。',
+        'After approving, run `/agy auth-status` within 30s to check the login result.',
+        'Fallback: run `/agy auth-code <code-or-callback-url>` after authorization.',
       ].join('\n'))
     }
     return err(`failed to start the login flow (${st.code ?? 'request_failed'})`)
@@ -66,7 +66,7 @@ export async function handleAuth(deps: CommandDeps, ctx: CommandContext): Promis
   if (sub === 'import' || sub === 'import-token') {
     const rest = (raw ?? '').trim().replace(new RegExp(`^(?:/agy\\s+)?${sub}\\s*`, 'i'), '').trim()
     if (!rest) {
-      return err('用法: /agy import <refresh_token 或 Token JSON> [alias]\nUsage: /agy import <refresh_token_or_json> [alias]')
+      return err('Usage: /agy import <refresh_token_or_json> [alias]')
     }
     const flow = deps.poolAuth?.()
     if (!flow) return err('auth flow not available')
@@ -92,9 +92,9 @@ export async function handleAuth(deps: CommandDeps, ctx: CommandContext): Promis
       deps.notifyPicker?.()
       const acc = res.account
       const label = acc ? (acc.alias || acc.email || acc.id) : (res.email || 'account')
-      return ok(`成功导入凭据 (${label})${res.isNew ? '，已加入账号池' : '，已更新已有账号凭据'}。\nSuccessfully imported token for ${label} (${res.isNew ? 'added to pool' : 'updated existing'}).`)
+      return ok(`Successfully imported token for ${label} (${res.isNew ? 'added to pool' : 'updated existing'}).`)
     }
-    return err(`导入失败: ${res.error || res.code || 'token invalid or exchange failed'}`)
+    return err(`Import failed: ${res.error || res.code || 'token invalid or exchange failed'}`)
   }
 
   return err(`Unknown auth command \`${sub}\`.`)

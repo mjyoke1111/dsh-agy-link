@@ -702,6 +702,9 @@ test('compaction: locked DOM is skipped; buildCompactionRow title follows lang',
 	document.documentElement.lang = 'en';
 	const en = buildCompactionRow({ beforeTokens: 100, afterTokens: 40 });
 	assert.ok((en.querySelector('.agy-compaction-title') as HTMLElement).textContent?.includes('Context compacted'));
+	const metricsText = (en.querySelector('.agy-compaction-metrics-bar') as HTMLElement).textContent ?? '';
+	assert.ok(metricsText.includes('Before:'), 'metrics bar uses English Before label');
+	assert.ok(metricsText.includes('After:'), 'metrics bar uses English After label');
 	document.documentElement.lang = 'zh';
 	const zh = buildCompactionRow({ beforeTokens: 100, afterTokens: 40 });
 	// No locale binding is installed in these DOM tests, so the English default

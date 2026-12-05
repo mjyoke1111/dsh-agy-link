@@ -181,7 +181,7 @@ export function classifyFailure(c: FailureContext): AttemptFailure | null {
     return {
       kind: 'error',
       code: Err.TIMEOUT,
-      message: 'agy turn exceeded maxTurnMinutes (' + c.cfg.maxTurnMinutes + ' min) — the agy process tree was terminated. Re-send to continue. 本轮超过 maxTurnMinutes 上限，已终止 agy 进程树',
+      message: 'agy turn exceeded maxTurnMinutes (' + c.cfg.maxTurnMinutes + ' min) — the agy process tree was terminated. Re-send to continue.',
     }
   }
   if (c.outcome.timedOut) {
@@ -190,7 +190,7 @@ export function classifyFailure(c: FailureContext): AttemptFailure | null {
       code: Err.TIMEOUT,
       message: 'agy run was idle for ' + c.cfg.timeoutMs + 'ms without output'
         + (c.silentTimeout
-          ? ' — agy never emitted a single event; it is likely unable to reach Google (check proxy/network). 无法连接 Google，请检查代理或网络配置'
+          ? ' — agy never emitted a single event; it is likely unable to reach Google (check proxy/network).'
           : ''),
     }
   }

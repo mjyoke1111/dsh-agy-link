@@ -274,7 +274,7 @@ function handlePoolMode(services: HostServices, req: unknown, res: unknown): voi
 /**
  * In-flight quota refreshes, keyed by account id ('' = all). A manual refresh
  * runs `agy /usage` (20s cap) plus several REST calls; waiting for all of that
- * before answering is what made the console's "同步中" spin. Rapid clicks must
+ * before answering is what made the console's "Syncing..." spinner stick. Rapid clicks must
  * not stack duplicate pipelines either.
  */
 const quotaRefreshInFlight = new Map<string, Promise<void>>();
@@ -303,7 +303,7 @@ function handlePoolRefreshQuota(services: HostServices, req: unknown, res: unkno
         const id = typeof body.id === 'string' ? body.id : ''
         const key = id || '__all__'
         // A click that lands while the SAME key is already refreshing must say
-        // so. It used to look identical to a fresh start ("已开始刷新") while
+        // so. It used to look identical to a fresh start ("Syncing quota") while
         // doing nothing for up to QUOTA_REFRESH_DEDUP_MS — the "I clicked and
         // nothing happened" report.
         const alreadyRunning = quotaRefreshInFlight.has(key)
@@ -536,9 +536,9 @@ function handlePoolImport(services: HostServices, req: unknown, res: unknown): v
       sendJson(res as RawRes, 400, { ok: false, error: proxyErr, code: 'invalid_proxy' })
       return
     }
-    // 导入凭据也要走配置的代理：请求体没填 proxyUrl 时回落到 config.proxyUrl，
-    // 否则只剩 detectSystemProxy()（多数宿主进程没有 HTTP(S)_PROXY，会退化成直连），
-    // 而 token 端点在受限网络下直连必然失败。行为与本文件的 begin-add 路由保持一致。
+    // Credential import must also honor the configured proxy: fall back to config.proxyUrl
+    // when the request body omits proxyUrl (most hosts lack HTTP(S)_PROXY, so falling
+    // straight to detectSystemProxy() would fail on restricted networks; matches begin-add).
     const proxyUrl = bodyProxy || getConfig().proxyUrl.trim() || detectSystemProxy() || undefined
     if (!token) {
       sendJson(res as RawRes, 400, { ok: false, error: 'Token is required' })

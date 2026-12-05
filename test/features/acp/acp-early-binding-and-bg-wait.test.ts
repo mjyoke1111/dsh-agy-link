@@ -205,14 +205,14 @@ test('BackgroundWaitMonitor: emits notice once after quiet window only when main
   assert.equal(notices.length, 0)
 
   // Subagent/task-log events must NOT reset the quiet timer
-  monitor.noteEvent({ kind: 'step', stepKey: 's1', stepKind: 'subagent', text: '[后台任务 · task-204] 50%', raw: {} } as any)
+  monitor.noteEvent({ kind: 'step', stepKey: 's1', stepKind: 'subagent', text: '[Background task · task-204] 50%', raw: {} } as any)
 
   // Past quiet window at t=22_500 -> emits exactly ONCE
   clock = 22_500
   assert.equal(monitor.check(), true)
   assert.equal(notices.length, 1)
   assert.match(notices[0]!.text, /task-204/)
-  assert.match(notices[0]!.text, /后台等待/)
+  assert.match(notices[0]!.text, /\[Background wait\]/)
   assert.match(notices[0]!.text, /Background wait/)
 
   // Subsequent checks do not duplicate the notice

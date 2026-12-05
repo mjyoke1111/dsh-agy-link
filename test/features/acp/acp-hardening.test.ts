@@ -478,7 +478,7 @@ test('a session/load that replays nothing is treated as lost and rebuilt with hi
       await waitSettled(rec)
       assert.equal(notices.length, 1, 'the user must be told the session was rebuilt')
       assert.equal(notices[0]!.kind, 'acp-reset')
-      assert.ok(notices[0]!.text.includes('原常驻会话已重置'))
+      assert.ok(notices[0]!.text.includes('The persistent ACP session was reset'))
       assert.ok(logs.some((m) => m.includes('could not be restored')), 'the reason must be logged')
       // Regression for the stale-binding bug: the NEW conversation id is persisted.
       assert.equal(store.get('sess-hard')?.conversationId, 'sess-new')

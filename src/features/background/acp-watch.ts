@@ -3,7 +3,7 @@
 // An `agy acp` process outlives the turn: background commands, subagents and
 // one-shot timers keep narrating after `session/prompt` returned. Those frames
 // are the model's OWN words, so spending a fresh model turn to re-read them is
-// pure waste — and on a busy session it doubles the visible reply (方案 A: write
+// pure waste — and on a busy session it doubles the visible reply (direct presentation: write
 // the report into the transcript directly). Only an armed goal or a host that
 // cannot write into the transcript still needs a real wake.
 //
@@ -56,7 +56,7 @@ export function attachAcpWatch(
       const content = update.content as { text?: unknown } | undefined
       const text = typeof content?.text === 'string' ? content.text : ''
       if (text !== '') {
-        // 方案 A: merge every chunk of one post-turn report into a single
+        // Direct presentation: merge every chunk of one post-turn report into a single
         // delivery instead of waking once per chunk. Whitespace-only chunks are
         // kept: a lone "\n\n" is a paragraph break, and dropping it glued
         // separate paragraphs together.
@@ -153,7 +153,7 @@ export function armAcpReportFlush(
 }
 
 /**
- * 方案 A: hand the agent's own post-turn report to the session.
+ * Direct presentation: hand the agent's own post-turn report to the session.
  *
  * Two cases still need a real turn: an armed goal (only a model turn advances
  * it) and a host that cannot write into the transcript.

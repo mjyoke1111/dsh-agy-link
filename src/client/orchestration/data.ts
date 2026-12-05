@@ -1,4 +1,4 @@
-// Polling store behind the 编排 panel.
+// Polling store behind the Orchestration panel.
 //
 // One fetch per tick of `/plugins/agy-link/orchestration`, shared by everything
 // on screen: the panel body and the header chip read the same snapshot, so a

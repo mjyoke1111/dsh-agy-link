@@ -2,13 +2,13 @@
 //
 // agy routinely ends a turn with a STATUS LINE instead of a result:
 //
-//   "正在运行 Windows Vulkan RTX 2080 Ti 实机多场景截帧以进行逐帧视觉验收，完成后立即审图与精修。"
+//   "Currently running multi-scene Windows Vulkan captures for frame-by-frame review; will inspect and refine right after."
 //
 // Nothing is left running inside agy (no live tool step, no background task, no
 // scheduled timer), so the turn closes as `completed` and the session goes
 // silent — the promised screenshot review never happens and the user waits
 // indefinitely (observed 2026-11-23 00:46: the turn ended on exactly that
-// sentence and stayed idle for 16 hours until the user asked "好了吗").
+// sentence and stayed idle for 16 hours until the user asked "done yet?").
 //
 // The bridge cannot make agy execute the action, but it CAN refuse to treat a
 // promise as a finished turn: `isInProgressAnnouncement` recognises the shape
@@ -24,13 +24,13 @@ const MAX_ANNOUNCEMENT_CHARS = 320
 
 /** Chinese/English markers that a turn stopped mid-work on purpose. */
 const IN_PROGRESS_PATTERNS: readonly RegExp[] = [
-  // "正在运行 / 正在截帧 / 正在跑测试 / 正在构建 …"
+  // Chinese in-progress verbs (e.g. "currently running / capturing / testing / building...")
   /正在(?:运行|执行|跑|抓|截|生成|构建|编译|测试|等待|处理|扫描|加载|启动|渲染|录制)/,
-  // "完成后立即审图 / 结束后马上汇报 / 跑完就 …"
+  // Chinese post-completion promises (e.g. "will review / report / update immediately after finishing...")
   /(?:完成|结束|跑完|执行完|抓完|截完|生成完)(?:后|之后)?\s*(?:立即|马上|随后|随即|就)\s*(?:审|看|汇报|报告|反馈|更新|给出|继续|处理)/,
-  // "稍后给出 / 稍后汇报 / 稍后更新"
+  // Chinese deferred-update promises (e.g. "will provide / report / update later...")
   /稍后\s*(?:会|将)?\s*(?:给出|汇报|报告|反馈|更新|处理|通知)/,
-  // "等待任务完成后再 …"
+  // Chinese wait-for-completion clauses (e.g. "waiting for the task / command to finish before...")
   /(?:等待|等)(?:其|任务|命令|结果|后台任务)?\s*完成(?:后|之后|再)/,
   // English equivalents
   /\b(?:is|are|now|currently)\s+(?:running|capturing|rendering|building|executing)\b/i,
@@ -105,7 +105,7 @@ export function finalAssistantText(rec: ReadableRecordingLike): string {
 
 /**
  * True when the turn actually did some work before announcing. A pure chat
- * answer ("我一会儿再看这个问题") must not trigger a continuation: only a turn
+ * answer ("I'll check this later") must not trigger a continuation: only a turn
  * that was already executing tools earns the one extra nudge.
  */
 export function hasToolActivity(rec: ReadableRecordingLike): boolean {

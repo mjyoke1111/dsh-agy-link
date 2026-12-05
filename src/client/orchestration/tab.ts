@@ -1,10 +1,11 @@
-// Register the 编排 tab type with the right Sidebar, and open it on demand.
+// Register the Orchestration tab type with the right Sidebar, and open it on demand.
 //
 // A tab type registers in two stages (the shape the shipped plan/terminal pages
 // use): the type itself into `sidebarRightTabs`, then its body and title into the
 // keyed `sidebar.right.pane.tab` / `sidebar.right.pane.tab.title` seats under the
 // definition's own id. Hosts without those packages simply keep everything else.
 
+import { translateOr } from '../i18n-bridge.ts'
 import { NS } from '../locales.ts'
 import { currentSessionId, serviceOf, servicesContext } from '../services.ts'
 import { getStatusSnapshot, isUiVisible, subscribeStatusSnapshot, type StatusPayload } from '../status.ts'
@@ -68,7 +69,7 @@ export function installOrchestrationTab(ctx: unknown): boolean {
         disposeTab = tabs.register({
           id: ORCHESTRATION_TAB_ID,
           kind: ORCHESTRATION_TAB_KIND,
-          title: () => '编排',
+          title: () => translateOr('orchestration.title', 'Orchestration'),
         })
         let innerPaneDispose: (() => void) | null = null
         const offPane = host.slots.inject('sidebar.right.pane.tab', () => {

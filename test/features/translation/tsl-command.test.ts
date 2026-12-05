@@ -93,9 +93,9 @@ test('/tsl returns a concise status when the card record was persisted', async (
   const def = tslCommandDefinition(makeDeps({}, captured) as never)
   const res = await def.handler(invocation(''))
   assert.equal(res.kind, 'success')
-  assert.match(res.text ?? '', /已生成译文/)
+  assert.match(res.text ?? '', /Translation ready/)
   assert.match(res.text ?? '', /gemini-3\.8-flash/)
-  assert.match(res.text ?? '', /Gemini 译文/)
+  assert.match(res.text ?? '', /Gemini translation/)
   // No body duplication when the card exists.
   assert.ok(!(res.text ?? '').includes('人话版'))
   assert.equal(captured.calls[0]?.kind, 'last')
@@ -133,7 +133,7 @@ test('/tsl surfaces a friendly error when the turn is empty', async () => {
   )
   const res = await def.handler(invocation(''))
   assert.equal(res.kind, 'error')
-  assert.match(res.text ?? '', /没有可翻译/)
+  assert.match(res.text ?? '', /No assistant reply/)
 })
 
 test('/tsl surfaces a friendly error when the turn is still running', async () => {
@@ -143,7 +143,7 @@ test('/tsl surfaces a friendly error when the turn is still running', async () =
   )
   const res = await def.handler(invocation(''))
   assert.equal(res.kind, 'error')
-  assert.match(res.text ?? '', /还没结束/)
+  assert.match(res.text ?? '', /still running/)
 })
 
 test('/tsl auto on writes the per-session override', async () => {
@@ -166,5 +166,5 @@ test('/tsl outside a session fails clearly', async () => {
   const def = tslCommandDefinition(makeDeps({}, captured) as never)
   const res = await def.handler(invocation('', false))
   assert.equal(res.kind, 'error')
-  assert.match(res.text ?? '', /当前会话/)
+  assert.match(res.text ?? '', /current session/)
 })

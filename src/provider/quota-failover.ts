@@ -126,7 +126,7 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
         }
         ctx.emitNotice(
           `live-quota-model-${ctx.account?.id ?? 'none'}-${key}`,
-          `[agy] ${bucket || '当前模型'} 的额度已耗尽，仅该模型暂停，其他模型与账号不受影响。\n`,
+          `[agy] Quota exhausted for ${bucket || 'the current model'}; pausing only this model — other models and accounts are unaffected.\n`,
         )
       }
       return
@@ -146,7 +146,7 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
       ? findAlternativeAccount(ctx.pool, ctx.account.id, ctx.inputFamily, ctx.activeModel, targetFamily)
       : undefined
     const isParentLoop = info.source === 'parent-retry-loop'
-    const subject = isParentLoop ? '主对话' : (info.role ? `子代理 (${info.role})` : '子代理/工具')
+    const subject = isParentLoop ? 'Main session' : (info.role ? `Subagent (${info.role})` : 'Subagent/tool')
 
     if (alt && !triggeredKill) {
       triggeredKill = true
@@ -161,7 +161,7 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
       }
       ctx.emitNotice(
         `live-quota-switch-${ctx.account?.id ?? 'none'}-${targetFamily}`,
-        `[agy] ${subject}额度耗尽，已自动切换至可用账号 ${alt.alias || alt.id}...\n`,
+        `[agy] ${subject} quota exhausted; automatically switching to available account ${alt.alias || alt.id}...\n`,
       )
       ctx.onTriggerKill()
     } else if (!alt && isParentLoop && !triggeredKill) {
@@ -177,13 +177,13 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
       }
       ctx.emitNotice(
         `live-quota-loop-${ctx.account?.id ?? 'none'}-${targetFamily}`,
-        `[agy] ${subject}连续触发硬配额限流，当前无其他可用账号，已提前终止重试\n`,
+        `[agy] ${subject} repeatedly hit hard quota limits with no other available accounts; stopping retries early.\n`,
       )
       ctx.onTriggerKill()
     } else if (!alt) {
       ctx.emitNotice(
         `live-quota-none-${ctx.account?.id ?? 'none'}-${targetFamily}`,
-        `[agy] ${subject}额度耗尽，当前无其他可用账号可切换\n`,
+        `[agy] ${subject} quota exhausted; no other available accounts to switch to.\n`,
       )
     }
   }

@@ -60,10 +60,8 @@ import {
 import { startAttemptProcess, type SpawnedAttempt } from './attempt-spawn.ts'
 
 function describeDispatchTimeoutNotice(cfg: PluginConfig, attempt: number, maxAttempts: number, backoffMs: number): string {
-  return '[agy] 等待 agy 凭据槽已超过 ' + cfg.dispatchTimeoutMinutes + ' 分钟，正在重新排队（' +
-    Math.round(backoffMs / 1000) + ' 秒后重试 ' + (attempt + 1) + '/' + maxAttempts +
-    '）。\n[agy] credential-slot wait exceeded ' + cfg.dispatchTimeoutMinutes + 'm — re-queueing (attempt ' +
-    (attempt + 1) + '/' + maxAttempts + ').\n'
+  return '[agy] Credential-slot wait exceeded ' + cfg.dispatchTimeoutMinutes + 'm — re-queueing (retrying in ' +
+    Math.round(backoffMs / 1000) + 's, attempt ' + (attempt + 1) + '/' + maxAttempts + ').\n'
 }
 
 /** Console heartbeat for a dispatch stuck behind the credential slot. */
@@ -208,10 +206,9 @@ export async function* dispatchCredentialSlot(
           escalate: 3,
           maxIntervalMs: 9 * 60_000,
           notice: (waitedMs) =>
-            '[agy] 正在等待 agy 凭据槽：另一个会话正在运行（已等待 ' + Math.max(1, Math.round(waitedMs / 60_000)) +
-            ' 分钟）。同一台机器同一时刻只能有一个 agy 身份占用系统凭据槽；稍候会自动开始，按 Stop 可取消。\n' +
-            '[agy] waiting for the agy credential slot: another session is running (' +
-            Math.max(1, Math.round(waitedMs / 60_000)) + 'm elapsed).',
+            '[agy] Waiting for the agy credential slot: another session is running (' +
+            Math.max(1, Math.round(waitedMs / 60_000)) +
+            'm elapsed). Only one agy identity can hold the system credential slot on this machine at a time; it will start automatically — press Stop to cancel.',
         })
         heartbeat.start()
         slotLease = await acquireSlotLease(deps, { ...input, account: currentAccount }, dispatchHardCapMs)
@@ -234,7 +231,7 @@ export async function* dispatchCredentialSlot(
             yield {
               type: 'reasoning-delta',
               index: STATUS_NOTICE_BLOCK_INDEX,
-              text: `[agy] 账号凭据不可用，正在自动切换至可用账号 ${next.alias || next.id}...\n`,
+              text: `[agy] Account credential unavailable; automatically switching to available account ${next.alias || next.id}...\n`,
             }
             currentAccount = next
             input.account = next

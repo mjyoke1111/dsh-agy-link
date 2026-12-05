@@ -58,7 +58,7 @@ function clipSingleLine(text: string, maxChars: number): string {
 }
 
 export function formatTaskLogLine(taskId: string, line: string): string {
-  return `[后台任务 · ${taskId}] ${clipSingleLine(line, MAX_LINE_CHARS)}`
+  return `[Background task · ${taskId}] ${clipSingleLine(line, MAX_LINE_CHARS)}`
 }
 
 /** One detached task-log chunk, detached from the conversation stream. */
@@ -74,7 +74,7 @@ export interface BackgroundLogChunk {
  * panel. Returns null for anything else, including subagent lifecycle events.
  *
  * The text fallback matters for recordings written before raw carried a kind:
- * those lines are exactly `[后台任务 · <id>] <line>` or the `… 跳过 N 行` marker.
+ * those lines are `[Background task · <id>] <line>` (or legacy `[后台任务 · <id>] <line>`) or the skipped-lines marker.
  */
 export function backgroundLogOf(ev: { kind?: string; stepKind?: string; text?: string; raw?: unknown }): BackgroundLogChunk | null {
   if (ev.kind !== undefined && ev.kind !== 'step') return null
@@ -90,12 +90,12 @@ export function backgroundLogOf(ev: { kind?: string; stepKind?: string; text?: s
     }
   }
   const text = typeof ev.text === 'string' ? ev.text : ''
-  const m = text.match(/^\[后台任务 · ([^\]]+)\]\s*(.*)$/s)
+  const m = text.match(/^\[(?:Background task|后台任务) · ([^\]]+)\]\s*(.*)$/s)
   if (!m) return null
   const body = m[2] ?? ''
   const taskId = m[1] ?? ''
-  const skipMatch = body.match(/^… 跳过 (\d+) 行中间输出/)
-  if (skipMatch) return { taskId, lines: [], skipped: Number(skipMatch[1]) }
+  const skipMatch = body.match(/^… (?:skipped (\d+) intermediate lines?|跳过 (\d+) 行中间输出)/)
+  if (skipMatch) return { taskId, lines: [], skipped: Number(skipMatch[1] ?? skipMatch[2]) }
   const oneLine = body.split('\n')[0] ?? ''
   return oneLine.trim() === '' ? null : { taskId, lines: [clipSingleLine(oneLine, MAX_LINE_CHARS)], skipped: 0 }
 }
@@ -124,7 +124,7 @@ export function summarizeMessageJson(rawObj: unknown, fallbackName = 'message'):
       : (content !== '' ? content : title)
   return {
     dedupKey: id !== '' ? id : fallbackName,
-    text: `[后台通知 · ${senderLabel}] ${body}`,
+    text: `[Background notice · ${senderLabel}] ${body}`,
   }
 }
 
@@ -253,7 +253,7 @@ export class TaskActivityTracker {
         typeName: 'Background Task',
         state: running ? 'RUNNING' : 'COMPLETED',
         running,
-        lastAction: t.lastLine !== '' ? t.lastLine : '后台任务运行中…',
+        lastAction: t.lastLine !== '' ? t.lastLine : 'Background task running…',
         startedAt: t.startedAt,
         lastAt: t.lastAt,
       })
@@ -316,7 +316,7 @@ export class TaskActivityTracker {
       tracked.seq += 1
       emit({
         stepKey: `task-log-${tracked.taskId}-${tracked.seq}`,
-        text: `[后台任务 · ${tracked.taskId}] … 跳过 ${skipped} 行中间输出，最新日志如下\n`,
+        text: `[Background task · ${tracked.taskId}] … skipped ${skipped} intermediate ${skipped === 1 ? 'line' : 'lines'}, showing latest logs\n`,
         raw: { kind: 'task-log', taskId: tracked.taskId, skipped },
       })
     }
@@ -382,7 +382,7 @@ export class TaskActivityTracker {
  *
  * agy tails task-*.log 20 lines at a time and every burst used to become a
  * step, i.e. reasoning content: it filled the thinking block with
- * `[后台任务 · task-4] …` and CUT the assistant text block at every burst, which
+ * `[Background task · task-4] …` and CUT the assistant text block at every burst, which
  * split its markdown mid-sentence. The ACP path files these lines under the
  * orchestration ledger instead; the CLI path has no ledger and drops them.
  * Both go through here so the rule cannot drift between the transports.

@@ -62,7 +62,7 @@ export interface BackgroundWakeWatcherOptions {
   retainAcpSession?: (sessionId: string, sessionKey: string) => () => void
   /** True when the backing ACP process still has live child processes or standing work. */
   hasActiveAcpWork?: (sessionKey: string) => boolean
-  /** 方案 A: write an ACP post-turn report straight into the session transcript. */
+  /** Direct presentation: write an ACP post-turn report straight into the session transcript. */
   presentAcpReport?: (sessionId: string, text: string) => Promise<boolean | number>
   /** True when the session holds an armed goal (needs a real model turn). */
   hasArmedGoal?: (sessionId: string) => boolean | Promise<boolean>
@@ -268,11 +268,11 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
    * Repair a turn that stopped on an in-progress announcement.
    *
    * Observed 2026-11-23 00:46 (`session-e778203d`): agy answered
-   * "正在运行 Windows Vulkan RTX 2080 Ti 实机多场景截帧…，完成后立即审图与精修。"
+   * "Running Windows Vulkan RTX 2080 Ti multi-scene captures..., will review and refine once done."
    * and finished the turn with `stop`. Nothing was left running — no live tool
    * step, no background task, no timer — so every existing wake path stayed
    * silent and the session sat idle for 16 hours. The user's next message was
-   * literally "好了吗".
+   * literally "Is it done yet?".
    *
    * Contract: at most one nudge per turn generation, at most three per session,
    * only when the turn had already executed tools, and only when nothing is

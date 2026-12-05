@@ -38,7 +38,7 @@ export interface CacheMetricsSnapshot {
 const KEEP_DAYS = 14
 const MAX_SESSIONS = 64
 
-/** Local YYYY-MM-DD (not UTC: "今日" must match the operator's clock). */
+/** Local YYYY-MM-DD (not UTC: "Today" must match the operator's clock). */
 export function dayKey(at: number): string {
   const d = new Date(at)
   const m = String(d.getMonth() + 1).padStart(2, '0')
@@ -126,23 +126,23 @@ function reasonText(bucket: CacheBucket): string {
 
 /** Compact one-day line used by both the slash command and /agy status. */
 export function formatCacheBucket(bucket: CacheBucket): string {
-  return `${bucket.date}: ${bucket.turns} 轮，冷 ${bucket.coldTurns}，命中 ${pct(bucket.hitPercent)}（cr ${bucket.cacheReadTokens} / prompt ${bucket.promptTokens}）· ${reasonText(bucket)}`
+  return `${bucket.date}: ${bucket.turns} ${bucket.turns === 1 ? 'turn' : 'turns'}, ${bucket.coldTurns} cold, hit ${pct(bucket.hitPercent)} (cr ${bucket.cacheReadTokens} / prompt ${bucket.promptTokens}) · ${reasonText(bucket)}`
 }
 
 /** Full multi-day report for `/agy cache-stats`. */
 export function formatCacheReport(snap: CacheMetricsSnapshot): string[] {
-  const lines = ['**缓存命中 / 冷启动归因（按本地日）**', '- 今日: ' + formatCacheBucket(snap.today)]
+  const lines = ['**Cache Hit / Cold-Start Attribution (by local day)**', '- Today: ' + formatCacheBucket(snap.today)]
   const prior = snap.days.filter((d) => d.date !== snap.today.date).slice(0, 6)
   if (prior.length > 0) {
-    lines.push('- 前几日:')
+    lines.push('- Prior days:')
     for (const b of prior) lines.push('  - ' + formatCacheBucket(b))
   }
   if (snap.last !== null) {
     const s = snap.last.stats
-    lines.push('- 最近一轮: ' + (s === null
-      ? '无用量样本'
+    lines.push('- Last turn: ' + (s === null
+      ? 'no usage sample'
       : `hit ${pct(s.hitPercent)} · ctx ${s.contextTokens} · in ${s.inputTokens} · cr ${s.cacheReadTokens} · out ${s.outputTokens}`) + ' · reason=' + snap.last.reason)
   }
-  if (snap.today.turns === 0) lines.push('- 还没有数据：跑一轮 antigravity 会话后再看。')
+  if (snap.today.turns === 0) lines.push('- No data yet: run an Antigravity turn and check again.')
   return lines
 }
