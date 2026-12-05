@@ -123,7 +123,7 @@ async function runAcpPrompt(opts: {
     if (!input.isAux) reportAcpCacheTurn({ deps, input, sessionStatus, lastUsage: recorder.rec.lastUsage, envelopeUsage: resEv.kind === 'result' ? resEv.usage : undefined, selfHealed })
     const quotaBanner = resEv.kind === 'result' ? (extractAgyQuotaBanner(resEv.response) ?? extractAgyQuotaBanner(resEv.error)) : undefined
     if (quotaBanner !== undefined) throw new Error(quotaBanner)
-    if (!quotaCancelled && isCancelled()) return buildAcpPromptOutcome({ kind: 'aborted', code: Err.AGY_ERROR, message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies())
+    if (!quotaCancelled && isCancelled()) return { ...buildAcpPromptOutcome({ kind: 'aborted', code: Err.AGY_ERROR, message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies()), ...(subTracker ? { interruptedSubagents: subTracker.activeSubagents() } : {}) }
     if (resEv.kind === 'result' && !resEv.ok && (resEv.response === '' || isNonConsumableResultError(resEv.ok, resEv.error, resEv.response))) throw new Error(resEv.error ?? 'ACP prompt returned error without response')
     if (sawRealOutput && danglingBanner !== null) { failedBanner = danglingBanner; throw new Error(`ACP prompt ended with upstream error banner: ${firstLine(danglingBanner)}`) }
     recorder.rec.append(resEv); input.agyOnEvent?.(resEv)
@@ -138,11 +138,14 @@ async function runAcpPrompt(opts: {
   } catch (err) {
     subTracker?.flush()
     if (!input.signal?.aborted && !recorder.rec.isAbortRequested) { bannerGate.flush(); failedBanner ??= banners.current ?? undefined }
-    return buildPromptFailure({
-      cfg, deps, input, rec: recorder.rec, err, stderrText: roundStderr(), logText: roundLog(),
-      quotaFailover: quotaCtrl.failoverState(), quotaCancelled, emittedAny, sawRealOutput,
-      cooledInLiveFamilies: quotaCtrl.cooledFamilies(), startedAt, ...(failedBanner !== undefined ? { failureBanner: failedBanner } : {}),
-    })
+    return {
+      ...buildPromptFailure({
+        cfg, deps, input, rec: recorder.rec, err, stderrText: roundStderr(), logText: roundLog(),
+        quotaFailover: quotaCtrl.failoverState(), quotaCancelled, emittedAny, sawRealOutput,
+        cooledInLiveFamilies: quotaCtrl.cooledFamilies(), startedAt, ...(failedBanner !== undefined ? { failureBanner: failedBanner } : {}),
+      }),
+      ...(subTracker ? { interruptedSubagents: subTracker.activeSubagents() } : {}),
+    }
   } finally {
     unbindPermission(); bgWait?.stop(); subTracker?.stop(); wiring.settle()
     if (sawRealOutput) deps.clearNetworkStreak(input.sessionKey)

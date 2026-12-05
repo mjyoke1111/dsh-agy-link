@@ -5,10 +5,11 @@ import {
 } from '../common/types.ts'
 import { effectiveFamilyQuota, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
-import { SENT_IMAGE_IDS_MAX, type SessionBinding, type SessionStore } from '../host/sessions.ts'
+import { SENT_IMAGE_IDS_MAX, type InterruptedSubagentRecord, type SessionBinding, type SessionStore } from '../host/sessions.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunOutcome } from '../host/runner.ts'
 import { bindingWatermarks } from './prompt-binding.ts'
+import { mergeInterruptedSubagents } from './subagent-recovery.ts'
 import { confirmedPrefix, type SystemWatermarks } from './system-budget.ts'
 import type { AttemptFailure } from './failure.ts'
 import { parseModelNotRecognized } from './effort-policy.ts'
@@ -29,7 +30,7 @@ export interface FinalizeInput {
   conversationId: string | null; cwd?: string; messages: readonly Message[]; model: string; activeModel: string
   superseded: boolean; newlySentImageIds: readonly string[]; rawErrText: string; runLogText: string
   silentTimeout: boolean; sessionKey: string; quotaFailover?: LiveQuotaFailoverState | null
-  cooledInLiveFamilies?: ReadonlySet<ModelFamily>
+  cooledInLiveFamilies?: ReadonlySet<ModelFamily>; interruptedSubagents?: readonly InterruptedSubagentRecord[]
   clearNetworkStreak: (sessionKey: string) => void; dropFailoverBudget: (sessionKey: string) => void
   clearRateLimitFailover: (sessionKey: string) => void; sharesSingleEgress: () => boolean
   onRun?: (info: RunTelemetry) => void; log?: (msg: string) => void
@@ -138,6 +139,11 @@ function persistFailureBinding(input: FinalizeInput, failure: AttemptFailure): v
     sentImageIds: mergeSentImageIds(input.binding?.sentImageIds, []),
     ...confirmedPrefix(input.binding, finalId),
     ...(interruptedTurn || input.binding?.interrupted === true ? { interrupted: true } : {}),
+    ...(() => {
+      if (!interruptedTurn && input.binding?.interrupted !== true) return {}
+      const subs = mergeInterruptedSubagents(input.interruptedSubagents, input.binding?.interruptedSubagents)
+      return subs.length > 0 ? { interruptedSubagents: subs } : {}
+    })(),
     ...(typeof inputTokens === 'number' && inputTokens > 0 ? { lastInputTokens: inputTokens } : {}),
     ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
   })

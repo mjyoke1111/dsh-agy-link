@@ -179,6 +179,7 @@ export async function handleAttemptOutcome(deps: AttemptDeps, input: AttemptInpu
       ...(input.binding ? { binding: input.binding } : {}), conversationId, cwd: input.binding?.cwd || input.workspaceRoot,
       messages: input.messages, model: input.model, activeModel: input.activeModel, superseded, systemWatermarks: input.systemWatermarks,
       newlySentImageIds: input.newlySentImageIds, rawErrText, runLogText, silentTimeout, sessionKey, quotaFailover, cooledInLiveFamilies,
+      ...(failure !== null ? { interruptedSubagents: recorder.activeSubagents?.() ?? [] } : {}),
       clearNetworkStreak: (k) => deps.clearNetworkStreak(k), dropFailoverBudget: (k) => deps.dropFailoverBudget(k),
       clearRateLimitFailover: (k) => deps.clearRateLimitFailover(k), sharesSingleEgress: () => deps.sharesSingleEgress(),
       ...(deps.onRun ? { onRun: deps.onRun } : {}), ...(deps.log ? { log: deps.log } : {}),
