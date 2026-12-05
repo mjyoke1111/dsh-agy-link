@@ -3,11 +3,15 @@ import { dirname } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { statSafe } from '../common/fast-io.ts'
 
+export interface InterruptedSubagentRecord {
+  conversationId: string; role: string; typeName?: string; lastAction?: string
+}
+
 export interface SessionBinding {
   conversationId: string; lastMessageCount: number; lastSurfaceChars?: number; lastCompactionKey?: string
   updatedAt: number; model?: string; sentImageIds?: string[]; sentSystemHash?: string
   sentSnapshotHashes?: Record<string, string>; prefixFilesExpireAt?: number; interrupted?: boolean
-  lastInputTokens?: number; cwd?: string
+  interruptedSubagents?: InterruptedSubagentRecord[]; lastInputTokens?: number; cwd?: string
 }
 
 export const SENT_IMAGE_IDS_MAX = 64

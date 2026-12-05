@@ -1,5 +1,6 @@
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
+import { AUTO_RESUME_CONTINUATION_NOTICE } from './subagent-recovery.ts'
 import { collectMediaRefs, isMemorySnapshotMessage, isSyntheticHarnessMessage, isToolResultMessage, textOf, utf8Bytes, type MediaRefLike } from './prompt-text.ts'
 
 export const INTERRUPTION_NOTICE =
@@ -15,7 +16,8 @@ export function withInterruptionNotice(prompt: string, budget: number): string {
 }
 
 export function promptIdentity(prompt: string): string {
-  const withoutNotice = prompt.indexOf(INTERRUPTION_NOTICE) >= 0 ? prompt.split(INTERRUPTION_NOTICE).join('') : prompt
+  let withoutNotice = prompt.indexOf(INTERRUPTION_NOTICE) >= 0 ? prompt.split(INTERRUPTION_NOTICE).join('') : prompt
+  if (withoutNotice.indexOf(AUTO_RESUME_CONTINUATION_NOTICE) >= 0) withoutNotice = withoutNotice.split(AUTO_RESUME_CONTINUATION_NOTICE).join('')
   return withoutNotice.replace(RE_TRAIL_WS_NL, '\n').replace(RE_MULTI_NL, '\n\n').trim()
 }
 

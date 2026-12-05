@@ -1,6 +1,7 @@
 import type { ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import { Err, extractAgyFailureBanner, failureBannerAfter, isAgyFailureBanner, isTransientUpstreamBanner, sleepWithAbort, TrailingBannerTracker, transientRetryDelayMs } from '../../common/types.ts'
 import type { RunRecording } from '../../host/recording.ts'
+import type { InterruptedSubagentRecord } from '../../host/sessions.ts'
 import type { RunOutcome } from '../../host/runner.ts'
 import { createAttemptRecorder, type AttemptDeps, type AttemptInput, type AttemptSlot } from '../../provider/attempt.ts'
 import type { AttemptFailure } from '../../provider/failure.ts'
@@ -23,7 +24,7 @@ export interface AcpPromptFlags { sawText: boolean; sawThinking: boolean; sawToo
 export interface AcpPromptOutcome {
   failure: AttemptFailure | null; durationMs: number; stderr: string; rawErrText: string; runLogText: string
   silentTimeout: boolean; outcomeOverride?: RunOutcome; quotaFailover?: LiveQuotaFailoverState | null
-  cooledInLiveFamilies?: ReadonlySet<ModelFamily>; empty: boolean; keyringJitter?: boolean
+  cooledInLiveFamilies?: ReadonlySet<ModelFamily>; empty: boolean; keyringJitter?: boolean; interruptedSubagents?: InterruptedSubagentRecord[]
 }
 
 export function shouldSelfHealAcpResult(resEv: ReturnType<typeof acpPromptResultToAgyEvent>, flags: { sawText: boolean; sawThinking: boolean; sawTools: boolean }): boolean {
@@ -65,9 +66,9 @@ export const buildAcpPromptOutcome = (failure: AttemptFailure | null, startedAt:
 export async function settleAcpOutcome(opts: {
   deps: AttemptDeps; input: AttemptInput; rec: RunRecording; account: ManagedAccount | undefined; sid: string | null
   failure: AttemptFailure | null; durationMs: number; stderr: string; rawErrText: string; runLogText: string; silentTimeout: boolean
-  quotaFailover?: LiveQuotaFailoverState | null; cooledInLiveFamilies?: ReadonlySet<ModelFamily>; outcomeOverride?: RunOutcome
+  quotaFailover?: LiveQuotaFailoverState | null; cooledInLiveFamilies?: ReadonlySet<ModelFamily>; outcomeOverride?: RunOutcome; interruptedSubagents?: readonly InterruptedSubagentRecord[]
 }): Promise<void> {
-  const { deps, input, rec, account, sid, failure, durationMs, stderr, rawErrText, runLogText, silentTimeout, quotaFailover, cooledInLiveFamilies, outcomeOverride } = opts
+  const { deps, input, rec, account, sid, failure, durationMs, stderr, rawErrText, runLogText, silentTimeout, quotaFailover, cooledInLiveFamilies, outcomeOverride, interruptedSubagents } = opts
   const outcome: RunOutcome = outcomeOverride ?? {
     code: failure ? 1 : 0, signal: null, timedOut: failure?.code === Err.TIMEOUT,
     aborted: failure?.kind === 'aborted' || Boolean(input.signal?.aborted), capped: false, stdout: '', stderrTail: stderr, durationMs,
@@ -79,7 +80,7 @@ export async function settleAcpOutcome(opts: {
     messages: input.messages, model: input.model, activeModel: input.activeModel, superseded: deps.isSuperseded(input.sessionKey, rec),
     systemWatermarks: input.systemWatermarks, acpResultUsage: true, newlySentImageIds: input.newlySentImageIds,
     rawErrText, runLogText, silentTimeout, sessionKey: input.sessionKey,
-    ...(quotaFailover !== undefined ? { quotaFailover } : {}), ...(cooledInLiveFamilies !== undefined ? { cooledInLiveFamilies } : {}),
+    ...(quotaFailover !== undefined ? { quotaFailover } : {}), ...(cooledInLiveFamilies !== undefined ? { cooledInLiveFamilies } : {}), ...(interruptedSubagents?.length ? { interruptedSubagents } : {}),
     clearNetworkStreak: (k) => deps.clearNetworkStreak(k), dropFailoverBudget: (k) => deps.dropFailoverBudget(k),
     clearRateLimitFailover: (k) => deps.clearRateLimitFailover(k), sharesSingleEgress: () => deps.sharesSingleEgress(),
     ...(deps.onRun ? { onRun: deps.onRun } : {}), ...(deps.log ? { log: deps.log } : {}),
@@ -98,6 +99,7 @@ export async function finishAcpAttempt(opts: {
       ...(result.quotaFailover !== undefined ? { quotaFailover: result.quotaFailover } : {}),
       ...(result.cooledInLiveFamilies !== undefined ? { cooledInLiveFamilies: result.cooledInLiveFamilies } : {}),
       ...(result.outcomeOverride !== undefined ? { outcomeOverride: result.outcomeOverride } : {}),
+      ...(result.interruptedSubagents?.length ? { interruptedSubagents: result.interruptedSubagents } : {}),
     })
     if (!input.isAux && input.account && result.failure === null) deps.onAccountUsed?.(input.account.id, input.family)
   } finally {

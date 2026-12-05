@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { readJsonCached, statSafe } from '../../common/fast-io.ts'
 import { extractQuotaErrorModel, isTransientBurstRateLimit, looksLikeHardRateLimit, looksLikeTosViolation, parseResetDurationMs, type AgyEvent } from '../../common/types.ts'
+import type { InterruptedSubagentRecord } from '../../host/sessions.ts'
 import { findBrainDir } from '../../runtime/agy/db/paths.ts'
 import { attachSubagentTracker, detachSubagentTracker, SUBAGENT_LIVE_WINDOW_MS, type SubagentSnapshot, type SubagentSnapshotItem } from './live.ts'
 import { ParentQuotaMonitor, type SubagentQuotaExhaustedInfo } from './parent-quota.ts'
@@ -90,7 +91,7 @@ export class SubagentTracker {
   private readonly parentQuota = new ParentQuotaMonitor(); private timer: NodeJS.Timeout | null = null
   private active = false; private polling = false; private baselined = false
   private readonly pollIntervalMs: number; private parentCursor: TranscriptCursor = createTranscriptCursor()
-  private sessionKey: string; private parentLines = 0
+  private sessionKey: string; private parentLines = 0; private lastActiveBeforeStop: InterruptedSubagentRecord[] = []
 
   constructor(private readonly opts: SubagentTrackerOptions) {
     this.conversationId = opts.conversationId ?? ''; this.accountHome = opts.accountHome
@@ -101,6 +102,14 @@ export class SubagentTracker {
   setSessionKey(key: string): void { this.sessionKey = key }
   flush(): void { this.poll(true) }
   activeBackgroundTasks(now = Date.now()) { return this.taskActivity.activeTasks(now, SUBAGENT_LIVE_WINDOW_MS) }
+
+  activeSubagents(): InterruptedSubagentRecord[] {
+    const live = [...this.trackedSubagents.values()]
+      .filter((s) => !s.terminal)
+      .slice(0, 12)
+      .map((s) => ({ conversationId: s.conversationId, role: s.role, typeName: s.typeName, ...(s.lastAction ? { lastAction: s.lastAction } : {}) }))
+    return live.length > 0 ? live : this.lastActiveBeforeStop
+  }
 
   setConversationId(cid: string): void {
     if (!cid || cid === this.conversationId) return
@@ -132,6 +141,10 @@ export class SubagentTracker {
     try { if (this.active && !this.polling && this.conversationId) this.poll() }
     finally {
       this.active = false; const stoppedAt = Date.now()
+      this.lastActiveBeforeStop = [...this.trackedSubagents.values()]
+        .filter((s) => !s.terminal)
+        .slice(0, 12)
+        .map((s) => ({ conversationId: s.conversationId, role: s.role, typeName: s.typeName, ...(s.lastAction ? { lastAction: s.lastAction } : {}) }))
       for (const s of this.trackedSubagents.values()) if (!s.terminal) { s.terminal = true; s.lastAt = stoppedAt; s.lastAction = 'Finished (turn ended)' }
       this.taskActivity.markAllStopped(stoppedAt); detachSubagentTracker(this.sessionKey, this)
       if (this.timer) { clearInterval(this.timer); this.timer = null }

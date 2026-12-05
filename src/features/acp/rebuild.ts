@@ -3,6 +3,7 @@ import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import { deliverContext } from '../../provider/context-delivery.ts'
 import { lastHistoryIndex } from '../../provider/history-boundary.ts'
 import { buildDigest, utf8Bytes, wrapLiveRequest } from '../../provider/prompt-text.ts'
+import { formatInterruptedSubagentsNotice, INTERRUPTED_SUBAGENTS_HEADER, mergeInterruptedSubagents, scanAliveSubagentsOnDisk } from '../../provider/subagent-recovery.ts'
 import { plannedWatermarks } from '../../provider/system-budget.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpStdioMcpServer } from './session-ops.ts'
@@ -11,6 +12,9 @@ export async function rebuildAcpSession(opts: {
   deps: AttemptDeps; input: AttemptInput; proc: AcpProcess; previousSid: string; workspaceRoot: string; mcpServers?: readonly AcpStdioMcpServer[]
 }): Promise<{ sid: string; prompt: string }> {
   const { deps, input, proc, previousSid, workspaceRoot } = opts
+  const carriedSubs = !input.isAux
+    ? mergeInterruptedSubagents(input.binding?.interruptedSubagents, scanAliveSubagentsOnDisk(previousSid, input.account?.dir))
+    : []
   deps.log?.(`acp session ${previousSid} could not be restored — rebuilding with a full history digest`)
   try { deps.store.delete(input.sessionAccountKey) } catch { /* ignore */ }
   input.binding = undefined; input.systemWatermarks = undefined
@@ -42,6 +46,10 @@ export async function rebuildAcpSession(opts: {
       mode: input.permissionMode, ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
     })
     sid = reopened.sessionId
+  }
+  const subNotice = formatInterruptedSubagentsNotice(carriedSubs)
+  if (subNotice && !input.prompt.includes(INTERRUPTED_SUBAGENTS_HEADER)) {
+    input.prompt = subNotice + '\n\n' + input.prompt
   }
   return { sid, prompt: input.prompt }
 }

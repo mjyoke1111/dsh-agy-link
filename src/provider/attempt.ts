@@ -6,7 +6,7 @@ import type { AgyGenerateOptions } from '../common/protocol.ts'
 import type { ManagedAccount, ModelFamily } from '../common/pool-types.ts'
 import { buildOrchestratorSettingsObject, isOrchestratorModel, mergeOrchestratorIntoAgySettings } from '../common/orchestrator.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
-import type { SessionBinding, SessionStore } from '../host/sessions.ts'
+import type { InterruptedSubagentRecord, SessionBinding, SessionStore } from '../host/sessions.ts'
 import { conversationsDirFor, diffConversations, snapshotConversations, type DirSnapshot } from '../host/discovery.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
@@ -147,7 +147,7 @@ export interface AttemptRecorder {
   printTimeoutMinutes: number; maxTurnMs?: number | undefined
   attachProcess: (proc: RunningProcess) => void; startTracker?: () => void; setTrackerSession?: (sessionKey: string) => void
   feedLine: (line: string, onEvent: ((ev: AgyEvent) => void) | undefined, onFirstEvent: (() => void) | undefined) => void
-  drain: (onEvent: ((ev: AgyEvent) => void) | undefined) => void; flushTracker: () => void; stop: () => void
+  drain: (onEvent: ((ev: AgyEvent) => void) | undefined) => void; flushTracker: () => void; stop: () => void; activeSubagents?: () => InterruptedSubagentRecord[]
   quotaFailover: () => LiveQuotaFailoverState | null; cooledInLiveFamilies: () => ReadonlySet<ModelFamily>
   conversationId: () => string | null
 }
@@ -203,7 +203,7 @@ export function createAttemptRecorder(
       }
     },
     drain: (onEvent) => { for (const ev of parser.flush()) { if (ev.kind === 'result') noteResult(ev); rec.append(ev); emitSafe(onEvent, ev) } },
-    flushTracker: () => { tracker?.flush() }, stop: () => { watchdog.stop(); tracker?.stop() },
+    flushTracker: () => { tracker?.flush() }, stop: () => { watchdog.stop(); tracker?.stop() }, activeSubagents: () => tracker?.activeSubagents() ?? [],
     quotaFailover: () => quotaCtrl?.failoverState() ?? null,
     cooledInLiveFamilies: () => quotaCtrl?.cooledFamilies() ?? new Set<ModelFamily>(),
     conversationId: () => state.streamCid ?? resolveFallbackConversationId(before, conversationsDir, deps.log, loggedAmbiguousCid),

@@ -1,3 +1,10 @@
+## v0.6.138-plus.4 (2026-12-06)
+
+### Antigravity Internal Subagent Restart Recovery & Auto-Resume Framing
+- **Race-free interrupted subagent persistence (`SessionBinding.interruptedSubagents`):** `SubagentTracker.activeSubagents()` snapshots running non-terminal `invoke_subagent` workers (`conversationId`, `role`, `typeName`, `lastAction`) before `stop()` marks them stopped, and both ACP (`run-attempt.ts` / `settle.ts`) and CLI (`attempt.ts` / `attempt-outcome.ts`) persist them via `finalizeAttempt` on abort/timeout and clear them on clean completion.
+- **SIGKILL / hard-crash fallback (`src/provider/subagent-recovery.ts`):** When resuming after a crash where `finalizeAttempt` never ran, `scanAliveSubagentsOnDisk()` inspects `<brainDir>/.system_generated/subagents/*.json` for subagents left in `SUBAGENT_STATE_ALIVE` and merges them with persisted records.
+- **Auto-resume continuation framing (`src/provider/prompt.ts` & `src/features/acp/rebuild.ts`):** Detects `dsh-auto-resume` continuations (`source.autoResume` / `dsh-auto-resume:` `rpcId`) and uses a continuation-aware banner instead of the "do not continue" human-abort banner, while surfacing the exact interrupted subagent list across both warm resumes and rebuilt ACP sessions.
+
 ## v0.6.138-plus.3 (2026-12-06)
 
 ### Performance Overhaul & -57% Codebase Slimming

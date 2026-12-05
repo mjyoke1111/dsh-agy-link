@@ -19,6 +19,7 @@ import { stageHistoricalAttachments, stageLivePromptMedia } from './history-medi
 import { plannedWatermarks, systemDelta, systemPrefix, type SystemWatermarks } from './system-budget.ts'
 import { deliverSystemPrompt } from './system-delivery.ts'
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
+import { AUTO_RESUME_CONTINUATION_NOTICE, formatInterruptedSubagentsNotice, isAutoResumeContinuation, mergeInterruptedSubagents, scanAliveSubagentsOnDisk } from './subagent-recovery.ts'
 import type { PurposePolicy } from './purpose-policy.ts'
 import {
   buildDigest, isForeignAssistant, isSyntheticHarnessMessage, isToolResultMessage,
@@ -93,7 +94,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
 
   let historicalStagedIds: string[] = [], coveredHistory = false
   if (branch.digest !== 'none') {
-    const d = await applyContextDigest({ mode: branch.digest, cfg, ctx, binding, messages, lastAssistantIdx, prompt, stagedDirs, deps })
+    const d = await applyContextDigest({ mode: branch.digest, cfg, ctx, binding, messages, lastAssistantIdx, prompt, stagedDirs, deps, ...(account?.dir ? { accountHome: account.dir } : {}) })
     prompt = d.prompt; historicalStagedIds = d.stagedIds; coveredHistory = d.coveredHistory
   }
   const newlySentImageIds: string[] = [...historicalStagedIds]
@@ -203,9 +204,9 @@ async function deliverHistorySpan(
 
 async function applyContextDigest(input: {
   mode: Exclude<DigestMode, 'none'>; cfg: PluginConfig; ctx: CallContext; binding: SessionBinding | undefined
-  messages: readonly Message[]; lastAssistantIdx: number; prompt: string; stagedDirs: string[]; deps: PromptPlanDeps
+  messages: readonly Message[]; lastAssistantIdx: number; prompt: string; stagedDirs: string[]; deps: PromptPlanDeps; accountHome?: string
 }): Promise<{ prompt: string; stagedIds: string[]; coveredHistory: boolean }> {
-  const { mode, cfg, ctx, binding, messages, lastAssistantIdx, prompt, stagedDirs, deps } = input
+  const { mode, cfg, ctx, binding, messages, lastAssistantIdx, prompt, stagedDirs, deps, accountHome } = input
   if (mode === 'first') {
     const res = await deliverHistorySpan(messages.slice(0, lastAssistantIdx + 1), [], prompt, stagedDirs, cfg, ctx, deps, !ctx.isAux && lastAssistantIdx >= 0)
     return { ...res, coveredHistory: true }
@@ -219,8 +220,20 @@ async function applyContextDigest(input: {
     const res = await deliverHistorySpan(span, binding.sentImageIds ?? [], out, stagedDirs, cfg, ctx, deps, !ctx.isAux)
     out = res.prompt; stagedIds = res.stagedIds
   }
+  const autoResume = !ctx.isAux && isAutoResumeContinuation(messages)
+  const subNotice = !ctx.isAux && (binding.interrupted === true || autoResume || (binding.interruptedSubagents?.length ?? 0) > 0)
+    ? formatInterruptedSubagentsNotice(mergeInterruptedSubagents(
+        binding.interruptedSubagents,
+        binding.interrupted === true || autoResume ? scanAliveSubagentsOnDisk(binding.conversationId, accountHome) : undefined,
+      ))
+    : ''
   if (binding.interrupted === true) {
-    out = '[the previous turn was interrupted before it finished — do not continue or answer that unfinished work; respond only to the newest request below]\n\n' + out
+    const header = autoResume
+      ? AUTO_RESUME_CONTINUATION_NOTICE
+      : '[the previous turn was interrupted before it finished — do not continue or answer that unfinished work; respond only to the newest request below]'
+    out = [header, subNotice, out].filter(Boolean).join('\n\n')
+  } else if (subNotice !== '') {
+    out = subNotice + '\n\n' + out
   }
   return { prompt: out, stagedIds, coveredHistory }
 }
