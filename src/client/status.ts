@@ -9,6 +9,7 @@ import { base, win, timedSignal, STATUS_TIMEOUT_MS } from './api.ts';
 import { useEffect, useRef, useState } from './react.ts';
 import { isScrollActive, onScrollIdle } from './scroll-guard.ts';
 import { setBuiltInMediaPreviewOnly } from './images/media.ts';
+import { setClientLocaleOverride } from './i18n-bridge.ts';
 
 /** One model row, shared by the picker, the visibility chips and the dropdowns. */
 export interface CatalogModelView {
@@ -117,8 +118,10 @@ export interface StatusPayload {
 	imageEffort?: string;
 	imageOutputDir?: string;
 	btwEnabled?: boolean;
+	btwInline?: boolean;
 	slashCommandsEnabled?: boolean;
 	tslEnabled?: boolean;
+	commandLocale?: string;
 	btwModel?: string;
 	btwEffort?: string;
 	bindings?: number;
@@ -323,6 +326,7 @@ function publishStatus(st: StatusPayload, etag: string | null = null, preSeriali
 	lastPublishedEtag = etag;
 	lastPublishedJson = comparable;
 	setBuiltInMediaPreviewOnly(st.builtInMediaPreviewOnly === true);
+	setClientLocaleOverride(st.commandLocale);
 	if (persistable !== null) {
 		schedulePersistStatus(persistable);
 	}

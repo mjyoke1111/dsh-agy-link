@@ -7,6 +7,7 @@ import type { Translator } from '../hooks/useTranslation.ts';
 import type { StatusPayload } from '../status.ts';
 import { Button } from '../ui/Button.ts';
 import { Row, rowCaption } from '../ui/Row.ts';
+import { Select } from '../ui/Select.ts';
 import { segGroup } from '../ui/SegGroup.ts';
 
 export interface RuntimeControlsProps {
@@ -224,6 +225,35 @@ export function renderSyncCustomizationsRow(props: RuntimeControlsProps): unknow
 	});
 }
 
+function renderCommandLocaleRow(props: RuntimeControlsProps): unknown {
+	const { t, status, loadingAction, setCfg } = props;
+	return h(Row, {
+		key: 'command-locale-row',
+		left: rowCaption(t('config.commandLocale'), t('config.commandLocaleDesc')),
+		right: h(Select, {
+			value: status.commandLocale ?? 'auto',
+			ariaLabel: t('config.commandLocale'),
+			disabled: loadingAction === 'config:commandLocale',
+			onChange: (e: { target?: { value?: string } }) => void setCfg('commandLocale', e?.target?.value ?? 'auto'),
+			options: [
+				{ value: 'auto', label: t('config.commandLocaleAuto') },
+				{ value: 'en', label: 'English' },
+				{ value: 'zh', label: '中文' },
+				{ value: 'es', label: 'Español' },
+				{ value: 'pt-BR', label: 'Português (BR)' },
+				{ value: 'ja', label: '日本語' },
+				{ value: 'ko', label: '한국어' },
+				{ value: 'fr', label: 'Français' },
+				{ value: 'de', label: 'Deutsch' },
+				{ value: 'ru', label: 'Русский' },
+				{ value: 'hi', label: 'हिन्दी' },
+				{ value: 'bn', label: 'বাংলা' },
+				{ value: 'ar', label: 'العربية' },
+			],
+		}),
+	});
+}
+
 export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 	const { t, status, loadingAction, setCfg, exclude } = props;
 	const [agentDraft, setAgentDraft] = useState(status.agent ?? '');
@@ -297,6 +327,15 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			loadingAction,
 			setCfg,
 		}),
+		boolRow({
+			t,
+			title: t('config.btwInline'),
+			desc: t('config.btwInlineDesc'),
+			cfgKey: 'btwInline',
+			value: status.btwInline === true,
+			loadingAction,
+			setCfg,
+		}),
 		// The `/a*` shortcut family can crowd DSH's slash menu for users who mostly
 		// run other models. Off needs a restart (commands are registered at startup).
 		boolRow({
@@ -319,6 +358,7 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			loadingAction,
 			setCfg,
 		}),
+		renderCommandLocaleRow(props),
 		// Keep media previews inside DSH (sidebar / lightbox) and hide host OS
 		// app launches. Remote Cloudflare/LAN browsers enforce this automatically.
 		boolRow({

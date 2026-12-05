@@ -180,6 +180,8 @@ normal turn uses. `--json` returns the validated artifact (`path`, `mime`,
 | --- | --- | --- | --- |
 | `btwModel` | `DSH_AGY_BTW_MODEL` | (empty) | Antigravity model for `/atw` read-only side questions; empty → `defaultModel` → Gemini 4 Hydrogen → Gemini Flash |
 | `btwEffort` | `DSH_AGY_BTW_EFFORT` | `medium` | Reasoning effort for `/atw` (`medium` balanced, `low` faster, `high` deeper) |
+| `btwInline` | `DSH_AGY_BTW_INLINE` | `false` | Print `/atw` answers inline in command output instead of opening the desktop Web floating dock (recommended for DSH Go mobile; overridable per call with `--inline` / `--card`) |
+| `commandLocale` | `DSH_AGY_COMMAND_LOCALE` | `'auto'` | Unified language for the Antigravity UI and top-level slash commands (`auto`, `en`, `zh`, `es`, `pt-BR`, `ja`, `ko`, `fr`, `de`, `ru`, `hi`, `bn`, `ar`; `auto` follows system locale and defaults to English; applies live) |
 
 Both are editable in **Settings → Antigravity** (in the `/atw Side Questions` card).
 

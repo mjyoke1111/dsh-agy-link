@@ -345,3 +345,100 @@ console.log(JSON.stringify({ event: 'complete', stats: { total_tokens: 4 } }));
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
   }
 })
+
+test('validateAgyProvider checks live model.current().provider over stale options.provider', async () => {
+  const followups: string[] = []
+  const defs = agySlashCommandDefinitions({
+    deps: () => ({
+      cfg: () => defaultConfig(),
+      bin: () => 'agy',
+      version: () => '1.5.24',
+      auth: () => null,
+      catalog: () => ({} as never),
+      store: () => ({} as never),
+      lastRun: () => null,
+      setOverride: () => {},
+      runDoctor: async () => '',
+    }),
+    armForcedPlan: () => {},
+  })
+  const byName = new Map(defs.map((d) => [d.name, d]))
+
+  const switchedToAgy = {
+    id: 'sess-switch-1',
+    options: { provider: 'deepseek', model: 'deepseek-chat' },
+    model: { current: () => ({ provider: PROVIDER_ID, id: 'gemini-4-hydrogen' }) },
+    followup: (msg: { content: Array<{ type: string; text?: string }> }) => {
+      followups.push(msg.content.find((b) => b.type === 'text')?.text ?? '')
+    },
+  }
+  const boostOk = await byName.get('aboost')!.handler({
+    commandId: 'c-sw-1' as never,
+    agent: switchedToAgy as never,
+    rawInput: 'audit perf',
+    attachments: [],
+    signal: new AbortController().signal,
+  })
+  assert.equal(boostOk.kind, 'success')
+  assert.equal(followups.length, 1)
+  assert.equal(followups[0], '/boost audit perf')
+
+  const switchedAway = {
+    id: 'sess-switch-2',
+    options: { provider: PROVIDER_ID, model: 'gemini-4-hydrogen' },
+    model: { current: () => ({ provider: 'deepseek', id: 'deepseek-chat' }) },
+    followup: () => { throw new Error('must not dispatch after switching away from antigravity') },
+  }
+  const boostErr = await byName.get('aboost')!.handler({
+    commandId: 'c-sw-2' as never,
+    agent: switchedAway as never,
+    rawInput: 'audit perf',
+    attachments: [],
+    signal: new AbortController().signal,
+  })
+  assert.equal(boostErr.kind, 'error')
+  assert.match(boostErr.text, /Current session provider: `deepseek`/)
+})
+
+test('/aswarm status and /aswarm board return read-only output without calling agent.followup', async () => {
+  let followupCalls = 0
+  const defs = agySlashCommandDefinitions({
+    deps: () => ({
+      cfg: () => defaultConfig(),
+      bin: () => 'agy',
+      version: () => '1.5.24',
+      auth: () => null,
+      catalog: () => ({} as never),
+      store: () => ({} as never),
+      lastRun: () => null,
+      setOverride: () => {},
+      runDoctor: async () => '',
+    }),
+    armForcedPlan: () => {},
+  })
+  const aswarm = defs.find((d) => d.name === 'aswarm')!
+  const agent = {
+    id: 'sess-swarm-ro',
+    options: { provider: PROVIDER_ID },
+    followup: () => { followupCalls++ },
+  }
+  const statusRes = await aswarm.handler({
+    commandId: 'c-sw-ro-1' as never,
+    agent: agent as never,
+    rawInput: 'status 1',
+    attachments: [],
+    signal: new AbortController().signal,
+  })
+  assert.equal(statusRes.kind, 'success')
+  assert.equal(followupCalls, 0, '/aswarm status must never call agent.followup')
+
+  const boardRes = await aswarm.handler({
+    commandId: 'c-sw-ro-2' as never,
+    agent: agent as never,
+    rawInput: 'board 1',
+    attachments: [],
+    signal: new AbortController().signal,
+  })
+  assert.equal(boardRes.kind, 'success')
+  assert.equal(followupCalls, 0, '/aswarm board must never call agent.followup')
+})

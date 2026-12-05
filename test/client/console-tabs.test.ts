@@ -173,7 +173,7 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 		'tab.accounts', 'tab.models', 'tab.features', 'tab.runtime',
 		'section.poolSchedule', 'section.warmupSettings', 'section.modelCatalog',
 		'section.thinkingOrchestrator', 'section.translation', 'section.imageGen',
-		'section.btw', 'config.btw', 'config.btwDesc', 'config.btwModel', 'config.btwModelDesc', 'config.btwEffort', 'config.btwEffortDesc',
+		'section.btw', 'config.btw', 'config.btwDesc', 'config.btwInline', 'config.btwInlineDesc', 'config.commandLocale', 'config.commandLocaleDesc', 'config.commandLocaleAuto', 'config.btwModel', 'config.btwModelDesc', 'config.btwEffort', 'config.btwEffortDesc',
 		'section.uiDisplay', 'section.execution', 'section.ecosystem',
 		'account.priorityTitle', 'config.mcpSchemaDoctor', 'config.mcpSchemaDoctorDesc',
 		'config.addDirs', 'config.addDirsDesc', 'config.addDirsPlaceholder',

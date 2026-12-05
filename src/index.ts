@@ -16,9 +16,7 @@ import { AUTH_FAST_REVERIFY_MS } from './common/pool-types.ts'
 import { defineAgyAskTool } from './host/ask-tool.ts'
 import { defineAgyImageTool } from './host/image-tool.ts'
 import { agyCommandDefinition, buildAgyCommandDeps } from './host/commands.ts'
-import { agySlashCommandDefinitions } from './host/agy-slash-commands.ts'
-import { btwCommandDefinition } from './host/btw-command.ts'
-import { tslCommandDefinition } from './host/tsl-command.ts'
+import { createLocalizedCommandsController } from './host/command-registration.ts'
 import { defineAgyMirrorTool, MIRROR_TOOL_NAME } from './host/mirror-tool.ts'
 import type { ToolExecution, PreToolDecision } from '@deepseek-ai/dsh-tools'
 import { MIN_AGY_VERSION, compareVersions, isolatedHomeEnv } from './host/runner.ts'
@@ -206,49 +204,29 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     agents: () => (ctx.get('agents') as { get(id: unknown): unknown } | undefined) ?? ((ctx as unknown as { agents?: { get(id: unknown): unknown } }).agents),
   })
   ctx.commands.register(agyCommandDefinition(agyDeps))
-  // Opt-out: the top-level `/a*` shortcuts (`/aplan`, `/agoal`, `/acmd`, …) fill DSH's
-  // slash menu even for users who mostly run other models. `/agy` above always stays.
-  // Read at registration time, so the switch takes effect on the next start.
-  if (getConfig().slashCommandsEnabled !== false) {
-    for (const def of agySlashCommandDefinitions({
-      deps: () => agyDeps,
-      armForcedPlan: services.armForcedPlan, clearForcedPlan: services.clearForcedPlan,
-      planMode: () => ctx.get('planMode' as never) as { enter?: (agent: unknown) => unknown } | undefined,
-    })) {
-      ctx.commands.register(def)
-    }
-  }
-
-  // Opt-out (issue #201): a user who already runs a dedicated /btw plugin can
-  // turn this one off so the two never compete for a command name. Read at
-  // registration time, so the switch takes effect on the next start.
-  if (getConfig().btwEnabled !== false) {
-    ctx.commands.register(
-      btwCommandDefinition({
-        btw: () => btw,
-        isWebActive: () => webServerPort.current !== undefined,
-      }),
-    )
-  }
-
-  // ---- /tsl command (Gemini plain-language translation) ----
-  // Opt-out: only the command entry. Automatic post-turn translation below and the
-  // translate action keep working. Read at registration time (next start).
-  if (getConfig().tslEnabled !== false) ctx.commands.register(
-    tslCommandDefinition({
-      cfg: getConfig,
-      translate: () => translation,
-      setOverride,
-      sessionAuto: {
-        get: (id) => sessionAuto.get(id),
-        set: (id, value) => {
-          if (value === undefined) sessionAuto.delete(id)
-          else sessionAuto.set(id, value)
-        },
+  // Register localized top-level shortcuts (`/a*`, `/atw`, `/tsl`); re-synced live
+  // whenever `commandLocale` changes in the plugin Settings menu.
+  const localizedCommands = createLocalizedCommandsController({
+    commands: ctx.commands,
+    getConfig,
+    agyDeps: () => agyDeps,
+    armForcedPlan: services.armForcedPlan,
+    clearForcedPlan: services.clearForcedPlan,
+    planMode: () => ctx.get('planMode' as never) as { enter?: (agent: unknown) => unknown } | undefined,
+    btw: () => btw,
+    isWebActive: () => webServerPort.current !== undefined,
+    translation: () => translation,
+    setOverride,
+    sessionAuto: {
+      get: (id) => sessionAuto.get(id),
+      set: (id, value) => {
+        if (value === undefined) sessionAuto.delete(id)
+        else sessionAuto.set(id, value)
       },
-      sessions: () => sessionsSvc(),
-    }),
-  )
+    },
+    sessions: () => sessionsSvc(),
+  })
+  localizedCommands.sync()
 
   // ---- automatic post-turn translation ----
   // Reacts to the durable turn boundary, never to a render event. The append
@@ -403,7 +381,8 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
 
   // The /config route is module-owning, so it calls back through this hook to
   // re-sync the ask/mirror tools after a config write (same as the old inline route).
-  services.onConfigWritten = (_key, _value) => {
+  services.onConfigWritten = (key, _value) => {
+    if (key === 'commandLocale') localizedCommands.sync()
     syncAdapterRegistration()
     syncAskTool()
     syncImageTool()

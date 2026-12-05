@@ -145,6 +145,8 @@ export const BASE_CONFIG: Record<string, unknown> = {
   transport: 'cli',
   mcpBridge: false,
   btwEnabled: true,
+  btwInline: false,
+  commandLocale: 'auto',
   slashCommandsEnabled: true,
   tslEnabled: true,
   imageTool: true,

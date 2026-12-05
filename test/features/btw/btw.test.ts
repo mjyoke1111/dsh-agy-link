@@ -537,3 +537,64 @@ test('Btw SSE streams end cleanly on BtwService.dispose() and registerRoutes tea
   assert.equal(ended2, true)
   btw2.dispose()
 })
+
+test('btwInline config and --inline / --card flags control inline vs floating-card /atw delivery', async () => {
+  const inlineParsed = parseBtwArgs('--inline explain caching')
+  assert.equal(inlineParsed.inline, true)
+  assert.equal(inlineParsed.card, false)
+  assert.equal(inlineParsed.question, 'explain caching')
+
+  const cardParsed = parseBtwArgs('--card explain caching')
+  assert.equal(cardParsed.card, true)
+  assert.equal(cardParsed.inline, false)
+  assert.equal(cardParsed.question, 'explain caching')
+
+  assert.equal(resolveConfig(undefined).btwInline, false)
+  assert.equal(resolveConfig({ btwInline: true }).btwInline, true)
+  assert.equal(resolveConfig(undefined, { DSH_AGY_BTW_INLINE: '1' }).btwInline, true)
+  assert.equal(resolveConfig({ btwInline: true }, { DSH_AGY_BTW_INLINE: '0' }).btwInline, false)
+
+  let inlineEnabled = true
+  const defer = createDeferred<{ ok: boolean; text: string; conversationId: string | null; durationMs: number }>()
+  const btw = new BtwService({
+    cfg: () => ({ ...defaultConfig(), btwInline: inlineEnabled }),
+    catalog: () => undefined,
+    resolveContext: () => ({ workspaceRoot: '/tmp', historyText: '', liveProgress: '' }),
+    runOnce: async () => defer.promise,
+  })
+  const def = btwCommandDefinition({
+    btw: () => btw,
+    isWebActive: () => true,
+    inline: () => inlineEnabled,
+  })
+  const inv = (rawInput: string): CommandInvocation => ({
+    commandId: 'cmd-inline' as CommandInvocation['commandId'],
+    rawInput,
+    attachments: [],
+    signal: new AbortController().signal,
+    agent: { id: 'sess-inline', session: {} },
+  } as unknown as CommandInvocation)
+
+  const p = def.handler(inv('what changed?'))
+  defer.resolve({ ok: true, text: 'Inline mobile answer', conversationId: 'c-in-1', durationMs: 12 })
+  const res = await p
+  assert.equal(res.kind, 'success')
+  assert.match(res.text ?? '', /Side Answer.*Inline mobile answer/s)
+
+  const defer2 = createDeferred<{ ok: boolean; text: string; conversationId: string | null; durationMs: number }>()
+  const btw2 = new BtwService({
+    cfg: () => ({ ...defaultConfig(), btwInline: true }),
+    catalog: () => undefined,
+    resolveContext: () => ({ workspaceRoot: '/tmp', historyText: '', liveProgress: '' }),
+    runOnce: async () => defer2.promise,
+  })
+  const def2 = btwCommandDefinition({ btw: () => btw2, isWebActive: () => true, inline: () => true })
+  const cardRes = await def2.handler(inv('--card stream in dock'))
+  assert.equal(cardRes.kind, 'success')
+  assert.equal(cardRes.text, 'stream in dock')
+  assert.equal(btw2.view('sess-inline').open, true)
+  defer2.resolve({ ok: true, text: 'Dock answer', conversationId: 'c-in-2', durationMs: 15 })
+  await new Promise((r) => setTimeout(r, 10))
+  btw.dispose()
+  btw2.dispose()
+})

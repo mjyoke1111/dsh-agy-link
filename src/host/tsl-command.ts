@@ -6,6 +6,7 @@
 // hook and the per-message button use (spec: .spec/translation.md).
 import type { CommandDefinition, CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import type { PluginConfig } from '../common/types.ts'
+import { getCommandCopy, resolveCommandLocale } from '../common/command-locales.ts'
 import type { TranslationService, TranslateTurnOptions } from './translate.ts'
 
 export interface TslSessionAuto {
@@ -112,12 +113,13 @@ function headerFor(res: { model: string; effort: string; accountId?: string; cac
 }
 
 export function tslCommandDefinition(deps: TslCommandDeps): CommandDefinition {
+  const copy = getCommandCopy(resolveCommandLocale(deps.cfg?.()?.commandLocale)).commands.tsl
   return {
     name: 'tsl',
-    description: 'Gemini 人话翻译：把当前会话的输出改写成大白话（/tsl [回合] [--full] [--print] | /tsl auto on|off）',
+    description: copy.description,
     // Mirror of issue #27: without `input` DSH's composer drops `/tsl <args>`
     // to a plain chat message instead of dispatching the command.
-    input: { hint: '[turn] [--full] [--print] [--model id] [--effort x] | auto [on|off|status] | help' },
+    input: { hint: copy.hint },
     handler: (invocation) => handle(deps, invocation),
   }
 }
@@ -144,7 +146,7 @@ async function handle(deps: TslCommandDeps, invocation?: CommandInvocation): Pro
   const service = deps.translate()
   const sessionId = currentSessionId(invocation)
 
-  if (args.help) return ok(HELP)
+  if (args.help) return ok(getCommandCopy(resolveCommandLocale(deps.cfg?.()?.commandLocale)).tslHelp)
 
   if (args.auto !== undefined) {
     if (sessionId === undefined) return err('无法识别当前会话，`/tsl auto` 需要在会话内使用。')

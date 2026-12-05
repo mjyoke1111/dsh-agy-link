@@ -8,16 +8,21 @@
 // `--wait`, it awaits completion and prints the full answer directly.
 import type { CommandDefinition, CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import type { BtwService } from '../features/btw/service.ts'
+import { getCommandCopy, resolveCommandLocale, type CommandLocaleSetting } from '../common/command-locales.ts'
 
 export interface BtwCommandDeps {
   btw: () => BtwService
   isWebActive?: () => boolean
+  inline?: () => boolean
+  locale?: () => CommandLocaleSetting
 }
 
 export interface ParsedBtwArgs {
   action: 'ask' | 'open' | 'copy' | 'clear' | 'dismiss' | 'help'
   question: string
   wait: boolean
+  inline: boolean
+  card: boolean
   newThread: boolean
   model?: string
   effort?: string
@@ -28,7 +33,8 @@ const HELP = [
   '- `/atw <问题>` — 发起旁路提问（主回合运行中亦可；答案流式显示在输入框上方 `/atw` 卡片）',
   '- `/atw` — 打开或切回本会话的 `/atw` 卡片',
   '- `/atw --new <问题>` — 开启新旁路线程（不沿用上一条 `/atw` 上下文）',
-  '- `/atw --wait <问题>` — 同步等待完整答复并输出到命令结果',
+  '- `/atw --wait <问题>` / `/atw --inline <问题>` — 同步等待完整答复并直接内联输出（适合移动端 DSH Go；也可配置 `btwInline: true` 默认开启）',
+  '- `/atw --card <问题>` — 强制使用网页浮动卡片模式（覆盖 `btwInline: true`）',
   '- `/atw --model <id> --effort <low|medium|high> <问题>` — 临时指定模型/思考档',
   '- `/atw copy` — 输出当前 `/atw` 答复全文',
   '- `/atw dismiss` / `/atw clear` — 收起卡片 / 清空本会话 `/atw` 记录',
@@ -46,20 +52,22 @@ function err(text: string): CommandResult {
 export function parseBtwArgs(raw: string): ParsedBtwArgs {
   const trimmed = raw.trim()
   if (trimmed === '') {
-    return { action: 'open', question: '', wait: false, newThread: false }
+    return { action: 'open', question: '', wait: false, inline: false, card: false, newThread: false }
   }
   const tokens = trimmed.split(/\s+/).filter(Boolean)
   const first = tokens[0]!.toLowerCase()
   if (tokens.length === 1) {
     if (first === 'help' || first === '--help' || first === '-h') {
-      return { action: 'help', question: '', wait: false, newThread: false }
+      return { action: 'help', question: '', wait: false, inline: false, card: false, newThread: false }
     }
-    if (first === 'copy') return { action: 'copy', question: '', wait: false, newThread: false }
-    if (first === 'clear') return { action: 'clear', question: '', wait: false, newThread: false }
-    if (first === 'dismiss' || first === 'close') return { action: 'dismiss', question: '', wait: false, newThread: false }
+    if (first === 'copy') return { action: 'copy', question: '', wait: false, inline: false, card: false, newThread: false }
+    if (first === 'clear') return { action: 'clear', question: '', wait: false, inline: false, card: false, newThread: false }
+    if (first === 'dismiss' || first === 'close') return { action: 'dismiss', question: '', wait: false, inline: false, card: false, newThread: false }
   }
 
   let wait = false
+  let inline = false
+  let card = false
   let newThread = false
   let model: string | undefined
   let effort: string | undefined
@@ -68,6 +76,12 @@ export function parseBtwArgs(raw: string): ParsedBtwArgs {
     const tok = tokens[i]!
     if (tok === '--wait' || tok === '--print' || tok === '-p') {
       wait = true
+    } else if (tok === '--inline') {
+      inline = true
+      card = false
+    } else if (tok === '--card') {
+      card = true
+      inline = false
     } else if (tok === '--new') {
       newThread = true
     } else if (tok === '--model' && i + 1 < tokens.length) {
@@ -83,6 +97,8 @@ export function parseBtwArgs(raw: string): ParsedBtwArgs {
     action: question === '' ? 'open' : 'ask',
     question,
     wait,
+    inline,
+    card,
     newThread,
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
@@ -95,10 +111,11 @@ function sessionIdOf(invocation?: CommandInvocation): string {
 }
 
 export function btwCommandDefinition(deps: BtwCommandDeps): CommandDefinition {
+  const copy = getCommandCopy(resolveCommandLocale(deps.locale?.())).commands.atw
   return {
     name: 'atw',
-    description: 'Antigravity 旁路提问：不打断主回合、不污染会话历史的只读即时问答（/atw <问题>）',
-    input: { hint: '<问题> | copy | clear | help' },
+    description: copy.description,
+    input: { hint: copy.hint },
     handler: async (invocation) => handleBtwCommand(deps, invocation),
   }
 }
@@ -110,7 +127,7 @@ async function handleBtwCommand(deps: BtwCommandDeps, invocation?: CommandInvoca
 
   switch (parsed.action) {
     case 'help':
-      return ok(HELP)
+      return ok(getCommandCopy(resolveCommandLocale(deps.locale?.())).atwHelp)
     case 'clear':
       btw.clear(sessionId)
       return ok('Cleared `/atw` side questions for this session.')
@@ -147,7 +164,8 @@ async function handleBtwCommand(deps: BtwCommandDeps, invocation?: CommandInvoca
         ...(parsed.model !== undefined ? { model: parsed.model } : {}),
         ...(parsed.effort !== undefined ? { effort: parsed.effort } : {}),
       }
-      if (!parsed.wait && deps.isWebActive?.()) {
+      const useInline = parsed.inline ? true : parsed.card ? false : (parsed.wait || Boolean(deps.inline?.()))
+      if (!useInline && deps.isWebActive?.()) {
         btw.start(req)
         return ok(parsed.question)
       }

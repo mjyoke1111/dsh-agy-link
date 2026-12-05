@@ -4,6 +4,7 @@
 // process environment is honored without reload.
 import { defaultConfig, type AgyTransportMode, type PermissionMode, type PluginConfig, type TranslateDisplayMode, type WarmupWindowMode } from './types.ts'
 import { MIN_WARMUP_INTERVAL_HOURS } from './timeouts.ts'
+import { normalizeCommandLocale } from './command-locales.ts'
 import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -278,8 +279,10 @@ export function resolveConfig(
     imageOutputDir: asString(get('imageOutputDir')) ?? base.imageOutputDir,
     imageRetries: asNum(get('imageRetries')) ?? base.imageRetries,
     btwEnabled: asBool(get('btwEnabled')) ?? base.btwEnabled,
+    btwInline: asBool(get('btwInline')) ?? base.btwInline,
     slashCommandsEnabled: asBool(get('slashCommandsEnabled')) ?? base.slashCommandsEnabled,
     tslEnabled: asBool(get('tslEnabled')) ?? base.tslEnabled,
+    commandLocale: normalizeCommandLocale(get('commandLocale')) ?? base.commandLocale,
     btwModel: asString(get('btwModel')) ?? base.btwModel,
     btwEffort: asString(get('btwEffort')) ?? base.btwEffort,
     backgroundWakeup: asBool(get('backgroundWakeup')) ?? base.backgroundWakeup,
@@ -519,8 +522,13 @@ export function resolveConfig(
     if (v !== undefined) cfg.imageRetries = v
   }
   if (env.DSH_AGY_BTW_ENABLED !== undefined) cfg.btwEnabled = asBool(env.DSH_AGY_BTW_ENABLED) ?? cfg.btwEnabled
+  if (env.DSH_AGY_BTW_INLINE !== undefined) cfg.btwInline = asBool(env.DSH_AGY_BTW_INLINE) ?? cfg.btwInline
   if (env.DSH_AGY_SLASH_COMMANDS_ENABLED !== undefined) cfg.slashCommandsEnabled = asBool(env.DSH_AGY_SLASH_COMMANDS_ENABLED) ?? cfg.slashCommandsEnabled
   if (env.DSH_AGY_TSL_ENABLED !== undefined) cfg.tslEnabled = asBool(env.DSH_AGY_TSL_ENABLED) ?? cfg.tslEnabled
+  if (env.DSH_AGY_COMMAND_LOCALE !== undefined) {
+    const cl = normalizeCommandLocale(env.DSH_AGY_COMMAND_LOCALE)
+    if (cl) cfg.commandLocale = cl
+  }
   if (env.DSH_AGY_BTW_MODEL !== undefined) cfg.btwModel = env.DSH_AGY_BTW_MODEL
   if (env.DSH_AGY_BTW_EFFORT !== undefined) cfg.btwEffort = env.DSH_AGY_BTW_EFFORT
   if (env.DSH_AGY_CLOAK_SYSTEM_PROMPT !== undefined) {

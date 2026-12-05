@@ -6,7 +6,7 @@
 // handlers in ./hooks.
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-client-locale/client';
-import { en, es, NS, ptBR, zh } from './locales.ts';
+import { CLIENT_LOCALE_LIST, NS } from './locales.ts';
 import { installAgyToolView } from './toolview.ts';
 import { installMermaidRendering } from './mermaid.ts';
 import { installAutoExpandReasoning } from './reasoning.ts';
@@ -101,14 +101,15 @@ export function apply(ctx: ClientContext): void {
 			}
 		};
 
-		const disposePtBR = safeAddLanguage({ id: 'pt-BR', label: 'Português (Brasil)', fallback: 'en' });
-		const disposeEs = safeAddLanguage({ id: 'es', label: 'Español', fallback: 'en' });
+		const disposers: Array<() => void> = [];
+		for (const entry of CLIENT_LOCALE_LIST) {
+			if (entry.addToHost) disposers.push(safeAddLanguage({ id: entry.id, label: entry.label, fallback: 'en' }));
+		}
 		// Untyped single-locale form: 'agy-link' is not in the host LocaleNamespaceMap merge table.
-		const disposeZh = safeRegister(NS, 'zh', zh);
-		const disposeEn = safeRegister(NS, 'en', en);
-		const disposePtBRDictionary = safeRegister(NS, 'pt-BR', ptBR);
-		const disposeEsDictionary = safeRegister(NS, 'es', es);
-		return () => { disposeEsDictionary(); disposePtBRDictionary(); disposeEn(); disposeZh(); disposeEs(); disposePtBR(); };
+		for (const entry of CLIENT_LOCALE_LIST) {
+			disposers.push(safeRegister(NS, entry.id, entry.dict));
+		}
+		return () => { for (let i = disposers.length - 1; i >= 0; i--) disposers[i]!(); };
 	}, 'agy-link: locale dictionaries');
 
 	const AgySettingsSection = createSettingsSection(locale as unknown as LocaleLike);
