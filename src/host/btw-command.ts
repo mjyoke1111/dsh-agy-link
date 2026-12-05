@@ -1,11 +1,4 @@
-// Top-level `/atw` command — mirrors agy's native `/btw <question>` experience
-// without colliding with community `/btw` plugins.
-//
-// In GUI mode (`webServer` active and no `--wait`/`--print` flag), `/atw <question>`
-// launches the streaming read-only side question in BtwService and returns
-// immediately so DSH's composer never freezes while the answer streams inside
-// the dismissible BtwDock card above the composer. In headless mode or with
-// `--wait`, it awaits completion and prints the full answer directly.
+// Top-level `/atw` command mirroring agy's read-only `/btw <question>` experience.
 import type { CommandDefinition, CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import type { BtwService } from '../features/btw/service.ts'
 import { getCommandCopy, resolveCommandLocale, type CommandLocaleSetting } from '../common/command-locales.ts'
@@ -16,146 +9,76 @@ export interface BtwCommandDeps {
   inline?: () => boolean
   locale?: () => CommandLocaleSetting
 }
-
 export interface ParsedBtwArgs {
   action: 'ask' | 'open' | 'copy' | 'clear' | 'dismiss' | 'help'
-  question: string
-  wait: boolean
-  inline: boolean
-  card: boolean
-  newThread: boolean
-  model?: string
-  effort?: string
+  question: string; wait: boolean; inline: boolean; card: boolean; newThread: boolean; model?: string; effort?: string
 }
 
-function ok(text?: string): CommandResult {
-  return text === undefined ? { kind: 'success' } : { kind: 'success', text }
-}
-
-function err(text: string): CommandResult {
-  return { kind: 'error', text }
-}
+const WS_RE = /\s+/
+const ok = (text?: string): CommandResult => (text === undefined ? { kind: 'success' } : { kind: 'success', text })
+const err = (text: string): CommandResult => ({ kind: 'error', text })
+const emptyArgs = (action: ParsedBtwArgs['action']): ParsedBtwArgs => ({ action, question: '', wait: false, inline: false, card: false, newThread: false })
 
 export function parseBtwArgs(raw: string): ParsedBtwArgs {
   const trimmed = raw.trim()
-  if (trimmed === '') {
-    return { action: 'open', question: '', wait: false, inline: false, card: false, newThread: false }
-  }
-  const tokens = trimmed.split(/\s+/).filter(Boolean)
+  if (!trimmed) return emptyArgs('open')
+  const tokens = trimmed.split(WS_RE).filter(Boolean)
   const first = tokens[0]!.toLowerCase()
   if (tokens.length === 1) {
-    if (first === 'help' || first === '--help' || first === '-h') {
-      return { action: 'help', question: '', wait: false, inline: false, card: false, newThread: false }
-    }
-    if (first === 'copy') return { action: 'copy', question: '', wait: false, inline: false, card: false, newThread: false }
-    if (first === 'clear') return { action: 'clear', question: '', wait: false, inline: false, card: false, newThread: false }
-    if (first === 'dismiss' || first === 'close') return { action: 'dismiss', question: '', wait: false, inline: false, card: false, newThread: false }
+    if (first === 'help' || first === '--help' || first === '-h') return emptyArgs('help')
+    if (first === 'copy' || first === 'clear') return emptyArgs(first)
+    if (first === 'dismiss' || first === 'close') return emptyArgs('dismiss')
   }
-
-  let wait = false
-  let inline = false
-  let card = false
-  let newThread = false
-  let model: string | undefined
-  let effort: string | undefined
+  let wait = false, inline = false, card = false, newThread = false, model: string | undefined, effort: string | undefined
   const rest: string[] = []
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i]!
-    if (tok === '--wait' || tok === '--print' || tok === '-p') {
-      wait = true
-    } else if (tok === '--inline') {
-      inline = true
-      card = false
-    } else if (tok === '--card') {
-      card = true
-      inline = false
-    } else if (tok === '--new') {
-      newThread = true
-    } else if (tok === '--model' && i + 1 < tokens.length) {
-      model = tokens[++i]
-    } else if (tok === '--effort' && i + 1 < tokens.length) {
-      effort = tokens[++i]
-    } else {
-      rest.push(tok)
-    }
+    if (tok === '--wait' || tok === '--print' || tok === '-p') wait = true
+    else if (tok === '--inline') { inline = true; card = false }
+    else if (tok === '--card') { card = true; inline = false }
+    else if (tok === '--new') newThread = true
+    else if (tok === '--model' && i + 1 < tokens.length) model = tokens[++i]
+    else if (tok === '--effort' && i + 1 < tokens.length) effort = tokens[++i]
+    else rest.push(tok)
   }
   const question = rest.join(' ').trim()
-  return {
-    action: question === '' ? 'open' : 'ask',
-    question,
-    wait,
-    inline,
-    card,
-    newThread,
-    ...(model !== undefined ? { model } : {}),
-    ...(effort !== undefined ? { effort } : {}),
-  }
+  return { action: question ? 'ask' : 'open', question, wait, inline, card, newThread, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) }
 }
 
-function sessionIdOf(invocation?: CommandInvocation): string {
+const sessionIdOf = (invocation?: CommandInvocation): string => {
   const id = invocation?.agent?.id
-  return id === undefined || id === null || String(id).trim() === '' ? 'global' : String(id)
+  return id == null || String(id).trim() === '' ? 'global' : String(id)
 }
 
 export function btwCommandDefinition(deps: BtwCommandDeps): CommandDefinition {
   const copy = getCommandCopy(resolveCommandLocale(deps.locale?.())).commands.atw
-  return {
-    name: 'atw',
-    description: copy.description,
-    input: { hint: copy.hint },
-    handler: async (invocation) => handleBtwCommand(deps, invocation),
-  }
+  return { name: 'atw', description: copy.description, input: { hint: copy.hint }, handler: (inv) => handleBtwCommand(deps, inv) }
 }
 
 async function handleBtwCommand(deps: BtwCommandDeps, invocation?: CommandInvocation): Promise<CommandResult> {
-  const parsed = parseBtwArgs(invocation?.rawInput ?? '')
-  const btw = deps.btw()
-  const sessionId = sessionIdOf(invocation)
-
+  const parsed = parseBtwArgs(invocation?.rawInput ?? ''), btw = deps.btw(), sessionId = sessionIdOf(invocation)
   switch (parsed.action) {
-    case 'help':
-      return ok(getCommandCopy(resolveCommandLocale(deps.locale?.())).atwHelp)
-    case 'clear':
-      btw.clear(sessionId)
-      return ok('Cleared `/atw` side questions for this session.')
-    case 'dismiss':
-      btw.dismiss(sessionId, false)
-      return ok('Dismissed `/atw` card.')
+    case 'help': return ok(getCommandCopy(resolveCommandLocale(deps.locale?.())).atwHelp)
+    case 'clear': btw.clear(sessionId); return ok('Cleared `/atw` side questions for this session.')
+    case 'dismiss': btw.dismiss(sessionId, false); return ok('Dismissed `/atw` card.')
     case 'copy': {
       const view = btw.view(sessionId)
       const cur = view.entries[view.activeIndex] ?? view.entries[view.entries.length - 1]
-      if (!cur || cur.answer.trim() === '') {
-        return err('No `/atw` answer available in this session yet.')
-      }
-      return ok(cur.answer)
+      return cur?.answer.trim() ? ok(cur.answer) : err('No `/atw` answer available in this session yet.')
     }
     case 'open': {
-      const view = btw.view(sessionId)
-      if (view.entries.length > 0) {
-        btw.dismiss(sessionId, true)
-        return ok('Opened `/atw` card.')
-      }
-      if (deps.isWebActive?.()) {
-        btw.dismiss(sessionId, true)
-        return ok('Opened `/atw` card.')
-      }
+      if (btw.view(sessionId).entries.length > 0 || deps.isWebActive?.()) { btw.dismiss(sessionId, true); return ok('Opened `/atw` card.') }
       return err('Usage: /atw <side question>')
     }
     case 'ask': {
-      const hasExisting = btw.view(sessionId).entries.length > 0
       const req = {
-        sessionId,
-        question: parsed.question,
-        followUp: !parsed.newThread && hasExisting,
-        newThread: parsed.newThread,
+        sessionId, question: parsed.question,
+        followUp: !parsed.newThread && btw.view(sessionId).entries.length > 0, newThread: parsed.newThread,
         ...(parsed.model !== undefined ? { model: parsed.model } : {}),
         ...(parsed.effort !== undefined ? { effort: parsed.effort } : {}),
       }
       const useInline = parsed.inline ? true : parsed.card ? false : (parsed.wait || Boolean(deps.inline?.()))
-      if (!useInline && deps.isWebActive?.()) {
-        btw.start(req)
-        return ok(parsed.question)
-      }
+      if (!useInline && deps.isWebActive?.()) { btw.start(req); return ok(parsed.question) }
       const entry = await btw.ask(req)
       if (entry.status === 'aborted') return err('Side question aborted.')
       if (entry.status === 'error') return err(`Side question failed: ${entry.error ?? 'unknown error'}`)

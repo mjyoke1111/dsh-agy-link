@@ -1,321 +1,162 @@
-// Reverse MCP Bridge schema hardening for Google Antigravity (`agy`).
-//
-// `agy` validates MCP tool schemas with Go RE2, enforces a strict 20,000-token
-// toolbox ceiling (`ceil(utf8Bytes / 3)`, dropping the largest tools when over
-// budget), and hides large tools behind lazy-loading unless marked with
-// `_meta: { "antigravity/alwaysLoad": true }`.
-//
-// This pure module hardens DSH tool definitions so `agy`'s "building toolbox"
-// stage never crashes and no tool is silently dropped or hidden.
+// Reverse MCP Bridge schema hardening for Google Antigravity (Go RE2 + Gemini + toolbox budget).
+import { DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens, fitMcpToolboxOverflow } from './mcp-toolbox.ts'
+export { DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens } from './mcp-toolbox.ts'
 
-import {
-  DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
-  estimateMcpToolsTokens,
-  fitMcpToolboxOverflow,
-} from './mcp-toolbox.ts'
-
-export interface McpToolDef {
-  name: string
-  dshName: string
-  description: string
-  inputSchema: Record<string, unknown>
-  _meta?: Record<string, unknown>
-}
-
-export const AGY_ALWAYS_LOAD_META: Readonly<Record<string, boolean>> = {
-  'antigravity/alwaysLoad': true,
-}
+export interface McpToolDef { name: string; dshName: string; description: string; inputSchema: Record<string, unknown>; _meta?: Record<string, unknown> }
+export const AGY_ALWAYS_LOAD_META: Readonly<Record<string, boolean>> = { 'antigravity/alwaysLoad': true }
 
 const RE2_UNSUPPORTED_RE = /\(\?[=!<]|(^|[^\\])(?:\\\\)*\\[1-9]/
+const SURROGATE_RE = /\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})/g
+const BMP_RE = /\\u([0-9a-fA-F]{4})/g, ES2015_RE = /\\u\{([0-9a-fA-F]+)\}/g
+const REF_RE = /^#\/(?:\$defs|definitions)\/(.+)$/, TILDE1_RE = /~1/g, TILDE0_RE = /~0/g
+const SCHEMA_MAP_KEYS = new Set(['properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas'])
+const TRIM_CAPS = [320, 180, 100, 60, 32] as const
+const TITLE_ONLY = new Set(['title']), DESC_AND_TITLE = new Set(['description', 'title'])
+const isPlainObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 
-/**
- * Translate a JS regex pattern into Go RE2 syntax, or downgrade unsupported
- * features (lookarounds, backreferences) into a description note so `agy`
- * never aborts in "building toolbox".
- */
 export function sanitizeRe2Pattern(raw: string): { pattern?: string; note?: string } {
-  if (raw === '') return {}
-  // Decode UTF-16 surrogate pairs `\uD800-\uDBFF\uDC00-\uDFFF` -> `\x{CODEPOINT}`
-  let converted = raw.replace(
-    /\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})/g,
-    (_m, hiHex: string, loHex: string) => {
-      const hi = Number.parseInt(hiHex, 16)
-      const lo = Number.parseInt(loHex, 16)
-      const cp = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00)
-      return `\\x{${cp.toString(16).toUpperCase()}}`
-    },
-  )
-  // Convert remaining BMP `\uXXXX` escapes to Go RE2 `\x{XXXX}`
-  converted = converted.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => `\\x{${hex.toUpperCase()}}`)
-  // Convert ES2015 `\u{XXXX}` to Go RE2 `\x{XXXX}`
-  converted = converted.replace(/\\u\{([0-9a-fA-F]+)\}/g, (_m, hex: string) => `\\x{${hex.toUpperCase()}}`)
-
-  if (RE2_UNSUPPORTED_RE.test(converted)) {
-    return { note: `Pattern: /${raw}/` }
+  if (!raw) return {}
+  let converted = raw
+  if (raw.includes('\\u')) {
+    converted = raw
+      .replace(SURROGATE_RE, (_m, hi: string, lo: string) =>
+        `\\x{${(0x10000 + ((Number.parseInt(hi, 16) - 0xd800) << 10) + (Number.parseInt(lo, 16) - 0xdc00)).toString(16).toUpperCase()}}`)
+      .replace(BMP_RE, (_m, h: string) => `\\x{${h.toUpperCase()}}`)
+      .replace(ES2015_RE, (_m, h: string) => `\\x{${h.toUpperCase()}}`)
   }
-  return { pattern: converted }
+  return RE2_UNSUPPORTED_RE.test(converted) ? { note: `Pattern: /${raw}/` } : { pattern: converted }
 }
 
-function isPlainObj(v: unknown): v is Record<string, unknown> {
-  return v !== null && typeof v === 'object' && !Array.isArray(v)
-}
-
-function resolveRef(
-  ref: string,
-  rootDefs: Record<string, unknown>,
-  seen: ReadonlySet<string>,
-): Record<string, unknown> | null {
+function resolveRef(ref: string, rootDefs: Record<string, unknown>, seen: ReadonlySet<string>): Record<string, unknown> | null {
   if (seen.has(ref)) return null
-  const m = ref.match(/^#\/(?:\$defs|definitions)\/(.+)$/)
-  if (!m?.[1]) return null
-  const key = m[1].replace(/~1/g, '/').replace(/~0/g, '~')
-  const target = rootDefs[key]
+  const m = REF_RE.exec(ref)
+  const target = m?.[1] ? rootDefs[m[1].replace(TILDE1_RE, '/').replace(TILDE0_RE, '~')] : undefined
   return isPlainObj(target) ? target : null
 }
 
 function mergeObjects(base: Record<string, unknown>, extra: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base, ...extra }
-  if (isPlainObj(base.properties) && isPlainObj(extra.properties)) {
-    out.properties = { ...base.properties, ...extra.properties }
-  }
+  if (isPlainObj(base.properties) && isPlainObj(extra.properties)) out.properties = { ...base.properties, ...extra.properties }
   if (Array.isArray(base.required) || Array.isArray(extra.required)) {
-    const req = new Set<string>([
-      ...(Array.isArray(base.required) ? base.required.filter((x): x is string => typeof x === 'string') : []),
-      ...(Array.isArray(extra.required) ? extra.required.filter((x): x is string => typeof x === 'string') : []),
-    ])
+    const req = new Set<string>()
+    for (const src of [base.required, extra.required]) if (Array.isArray(src)) for (const x of src) if (typeof x === 'string') req.add(x)
     if (req.size > 0) out.required = [...req]
   }
   return out
 }
 
-function sanitizeNode(
-  node: Record<string, unknown>,
-  rootDefs: Record<string, unknown>,
-  seenRefs: ReadonlySet<string>,
-  depth: number,
-): Record<string, unknown> {
+function sanitizeNode(node: Record<string, unknown>, rootDefs: Record<string, unknown>, seenRefs: ReadonlySet<string>, depth: number): Record<string, unknown> {
   if (depth > 16) return { type: 'object' }
-  let current: Record<string, unknown> = { ...node }
-
-  if (typeof current.$ref === 'string') {
-    const ref = current.$ref
-    const resolved = resolveRef(ref, rootDefs, seenRefs)
-    delete current.$ref
-    if (resolved) {
-      const nextSeen = new Set(seenRefs)
-      nextSeen.add(ref)
-      current = mergeObjects(sanitizeNode(resolved, rootDefs, nextSeen, depth + 1), current)
-    }
+  let cur: Record<string, unknown> = { ...node }
+  if (typeof cur.$ref === 'string') {
+    const ref = cur.$ref, resolved = resolveRef(ref, rootDefs, seenRefs)
+    delete cur.$ref
+    if (resolved) { const nextSeen = new Set(seenRefs); nextSeen.add(ref); cur = mergeObjects(sanitizeNode(resolved, rootDefs, nextSeen, depth + 1), cur) }
   }
-
-  if (Array.isArray(current.allOf)) {
-    const branches = current.allOf
-    delete current.allOf
-    for (const b of branches) {
-      if (isPlainObj(b)) {
-        current = mergeObjects(current, sanitizeNode(b, rootDefs, seenRefs, depth + 1))
-      }
-    }
+  if (Array.isArray(cur.allOf)) {
+    const branches = cur.allOf; delete cur.allOf
+    for (const b of branches) if (isPlainObj(b)) cur = mergeObjects(cur, sanitizeNode(b, rootDefs, seenRefs, depth + 1))
   }
-
   for (const unionKey of ['anyOf', 'oneOf'] as const) {
-    if (Array.isArray(current[unionKey])) {
-      const branches = (current[unionKey] as unknown[]).filter(isPlainObj)
-      delete current[unionKey]
-      const nonNull = branches.filter((b) => b.type !== 'null')
-      if (nonNull.length === 1) {
-        current = mergeObjects(sanitizeNode(nonNull[0]!, rootDefs, seenRefs, depth + 1), current)
-      } else if (nonNull.length > 1) {
-        let merged: Record<string, unknown> = {}
-        const enumVals: unknown[] = []
-        let allEnum = true
-        for (const b of nonNull) {
-          const clean = sanitizeNode(b, rootDefs, seenRefs, depth + 1)
-          if (Array.isArray(clean.enum)) enumVals.push(...clean.enum)
-          else allEnum = false
-          merged = mergeObjects(merged, clean)
-        }
-        if (allEnum && enumVals.length > 0) merged.enum = [...new Set(enumVals)]
-        current = mergeObjects(merged, current)
+    if (!Array.isArray(cur[unionKey])) continue
+    const nonNull = (cur[unionKey] as unknown[]).filter((b): b is Record<string, unknown> => isPlainObj(b) && b.type !== 'null')
+    delete cur[unionKey]
+    if (nonNull.length === 1) cur = mergeObjects(sanitizeNode(nonNull[0]!, rootDefs, seenRefs, depth + 1), cur)
+    else if (nonNull.length > 1) {
+      let merged: Record<string, unknown> = {}, allEnum = true
+      const enumVals: unknown[] = []
+      for (const b of nonNull) {
+        const clean = sanitizeNode(b, rootDefs, seenRefs, depth + 1)
+        if (Array.isArray(clean.enum)) enumVals.push(...clean.enum); else allEnum = false
+        merged = mergeObjects(merged, clean)
       }
+      if (allEnum && enumVals.length > 0) merged.enum = [...new Set(enumVals)]
+      cur = mergeObjects(merged, cur)
     }
   }
-
-  // Strip JSON Schema meta-keywords that waste token budget or confuse Go validators
-  delete current.$schema
-  delete current.$id
-  delete current.$comment
-  delete current.examples
-  delete current.$defs
-  delete current.definitions
-
-  // Nullable/union type array: preserve `array` when paired with `items`, `object`
-  // when paired with `properties`, otherwise fall back to the first non-null type.
-  if (Array.isArray(current.type)) {
-    const nonNull = current.type.filter((t): t is string => typeof t === 'string' && t !== 'null')
-    if (current.items !== undefined && nonNull.includes('array')) {
-      current.type = 'array'
-    } else if (current.properties !== undefined && nonNull.includes('object')) {
-      current.type = 'object'
-    } else {
-      current.type = nonNull[0] ?? 'string'
-    }
+  delete cur.$schema; delete cur.$id; delete cur.$comment; delete cur.examples; delete cur.$defs; delete cur.definitions
+  if (Array.isArray(cur.type)) {
+    const nonNull = cur.type.filter((t): t is string => typeof t === 'string' && t !== 'null')
+    cur.type = cur.items !== undefined && nonNull.includes('array') ? 'array'
+      : cur.properties !== undefined && nonNull.includes('object') ? 'object' : (nonNull[0] ?? 'string')
   }
-
-  // `const` -> single-value `enum`
-  if ('const' in current) {
-    if (current.enum === undefined) current.enum = [current.const]
-    delete current.const
+  if ('const' in cur) { if (cur.enum === undefined) cur.enum = [cur.const]; delete cur.const }
+  if (Array.isArray(cur.enum)) {
+    const filtered = cur.enum.filter((v) => v !== '' && v !== null)
+    if (filtered.length > 0) cur.enum = filtered; else delete cur.enum
   }
-
-  // Gemini rejects empty-string (and null) enum members with
-  // `400 INVALID_ARGUMENT ... enum[N]: cannot be empty`, failing the whole
-  // GenerateContentRequest even when the tool is never called. Drop them.
-  if (Array.isArray(current.enum)) {
-    current.enum = current.enum.filter((v) => v !== '' && v !== null)
-  }
-
-  // Drop empty `enum: []`
-  if (Array.isArray(current.enum) && current.enum.length === 0) {
-    delete current.enum
-  }
-
-  // Go RE2 pattern sanitization
-  if (typeof current.pattern === 'string') {
-    const checked = sanitizeRe2Pattern(current.pattern)
-    if (checked.pattern !== undefined) {
-      current.pattern = checked.pattern
-    } else {
-      delete current.pattern
+  if (typeof cur.pattern === 'string') {
+    const checked = sanitizeRe2Pattern(cur.pattern)
+    if (checked.pattern !== undefined) cur.pattern = checked.pattern
+    else {
+      delete cur.pattern
       if (checked.note) {
-        const prevDesc = typeof current.description === 'string' ? current.description.trim() : ''
-        current.description = prevDesc ? `${prevDesc} (${checked.note})` : checked.note
+        const prev = typeof cur.description === 'string' ? cur.description.trim() : ''
+        cur.description = prev ? `${prev} (${checked.note})` : checked.note
       }
     }
   }
-
-  // Recurse into object properties
-  if (isPlainObj(current.properties)) {
+  if (isPlainObj(cur.properties)) {
     const nextProps: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(current.properties)) {
-      nextProps[k] = isPlainObj(v) ? sanitizeNode(v, rootDefs, seenRefs, depth + 1) : v
-    }
-    current.properties = nextProps
+    for (const [k, v] of Object.entries(cur.properties)) nextProps[k] = isPlainObj(v) ? sanitizeNode(v, rootDefs, seenRefs, depth + 1) : v
+    cur.properties = nextProps
   }
-
-  // Ensure arrays always define a non-empty `items` schema, and coerce
-  // schema nodes carrying `items` onto `type: "array"` so Gemini never sees
-  // `{"type":"boolean","items":{}}` (issue #192).
-  if (current.type === 'array' || current.items !== undefined) {
-    if (current.type !== 'array') current.type = 'array'
-    if (isPlainObj(current.items)) {
-      const sanitizedItems = sanitizeNode(current.items, rootDefs, seenRefs, depth + 1)
-      current.items = Object.keys(sanitizedItems).length === 0 ? { type: 'string' } : sanitizedItems
-    } else {
-      current.items = { type: 'string' }
-    }
+  if (cur.type === 'array' || cur.items !== undefined) {
+    cur.type = 'array'
+    const items = isPlainObj(cur.items) ? sanitizeNode(cur.items, rootDefs, seenRefs, depth + 1) : null
+    cur.items = items && Object.keys(items).length > 0 ? items : { type: 'string' }
   }
-
-  if (isPlainObj(current.additionalProperties)) {
-    current.additionalProperties = sanitizeNode(current.additionalProperties, rootDefs, seenRefs, depth + 1)
-  }
-
-  return current
+  if (isPlainObj(cur.additionalProperties)) cur.additionalProperties = sanitizeNode(cur.additionalProperties, rootDefs, seenRefs, depth + 1)
+  return cur
 }
-
-/**
- * Every path in `node` where a node claims `type: "array"` but carries no
- * `items`. Empty means the schema is safe to hand to Google's validator.
- *
- * Exported for the bridge self-check and for tests: Gemini rejects the WHOLE
- * request (`GenerateContentRequest.tools[0].function_declarations[N].parameters
- * .properties[args].items: missing field`) when a single declaration is
- * malformed, so "one bad tool kills the turn" is the failure mode to prevent.
- */
-/**
- * JSON Schema keywords whose value is a map of `{ propertyOrDefName -> subschema }`,
- * NOT a schema node itself. Walking these maps as schema nodes corrupts any tool
- * defining a parameter literally named `items` (setting `properties.type = 'array'`).
- */
-const SCHEMA_MAP_KEYS = new Set(['properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas'])
 
 export function findArraysMissingItems(node: unknown, path = ''): string[] {
   const out: string[] = []
-  const walk = (value: unknown, at: string, depth: number, isSchemaMap: boolean): void => {
-    if (depth > 40 || value === null || typeof value !== 'object') return
-    if (Array.isArray(value)) {
-      value.forEach((item, i) => walk(item, `${at}[${i}]`, depth + 1, false))
-      return
-    }
-    const rec = value as Record<string, unknown>
-    if (!isSchemaMap && rec.type === 'array' && rec.items === undefined) out.push(at === '' ? '(root)' : at)
-    for (const [k, v] of Object.entries(rec)) {
-      walk(v, at === '' ? k : `${at}.${k}`, depth + 1, !isSchemaMap && SCHEMA_MAP_KEYS.has(k))
-    }
+  const walk = (v: unknown, at: string, d: number, isMap: boolean): void => {
+    if (d > 40 || v === null || typeof v !== 'object') return
+    if (Array.isArray(v)) { v.forEach((item, i) => walk(item, `${at}[${i}]`, d + 1, false)); return }
+    const rec = v as Record<string, unknown>
+    if (!isMap && rec.type === 'array' && rec.items === undefined) out.push(at || '(root)')
+    for (const [k, val] of Object.entries(rec)) walk(val, at ? `${at}.${k}` : k, d + 1, !isMap && SCHEMA_MAP_KEYS.has(k))
   }
   walk(node, path, 0, false)
   return out
 }
 
-/**
- * Last-line normalization: fill `items` for every array node, wherever it hides
- * (inside `anyOf` branches, `$ref` targets, `additionalProperties`…). Applied
- * AFTER `sanitizeMcpSchema` so no future sanitizer change can let a malformed
- * array escape the bridge.
- */
 export function enforceArrayItems<T>(node: T): T {
-  const walk = (value: unknown, depth: number, isSchemaMap: boolean): void => {
-    if (depth > 40 || value === null || typeof value !== 'object') return
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item, depth + 1, false)
-      return
-    }
-    const rec = value as Record<string, unknown>
-    if (!isSchemaMap) {
+  const walk = (v: unknown, d: number, isMap: boolean): void => {
+    if (d > 40 || v === null || typeof v !== 'object') return
+    if (Array.isArray(v)) { for (const item of v) walk(item, d + 1, false); return }
+    const rec = v as Record<string, unknown>
+    if (!isMap) {
       if (rec.items !== undefined) {
         if (rec.type !== 'array') rec.type = 'array'
         if (!isPlainObj(rec.items) || Object.keys(rec.items).length === 0) rec.items = { type: 'string' }
-      } else if (rec.type === 'array') {
-        rec.items = { type: 'string' }
-      }
+      } else if (rec.type === 'array') rec.items = { type: 'string' }
     }
-    for (const [k, v] of Object.entries(rec)) {
-      walk(v, depth + 1, !isSchemaMap && SCHEMA_MAP_KEYS.has(k))
-    }
+    for (const [k, val] of Object.entries(rec)) walk(val, d + 1, !isMap && SCHEMA_MAP_KEYS.has(k))
   }
   walk(node, 0, false)
   return node
 }
 
-/** Sanitize a single tool's JSON Schema for agy Go/RE2 compatibility. */
 export function sanitizeMcpSchema(raw: Record<string, unknown>): Record<string, unknown> {
-  const defs: Record<string, unknown> = {
-    ...(isPlainObj(raw.definitions) ? raw.definitions : {}),
-    ...(isPlainObj(raw.$defs) ? raw.$defs : {}),
-  }
+  const defs: Record<string, unknown> = { ...(isPlainObj(raw.definitions) ? raw.definitions : {}), ...(isPlainObj(raw.$defs) ? raw.$defs : {}) }
   const clean = sanitizeNode(raw, defs, new Set(), 0)
   if (clean.type === undefined) clean.type = 'object'
   return clean
 }
 
-// Token-budget estimation lives in mcp-toolbox.ts (metric-aware) and is
-// re-exported below so existing importers keep working.
-export { DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens } from './mcp-toolbox.ts'
-
-function stripTitles(node: unknown): unknown {
+function stripSchemaKeys(node: unknown, dropKeys: ReadonlySet<string>, minDepth: number, depth = 0): unknown {
   if (!isPlainObj(node)) return node
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(node)) {
-    if (k === 'title') continue
+    if (depth >= minDepth && dropKeys.has(k)) continue
     if (k === 'properties' && isPlainObj(v)) {
-      const nextProps: Record<string, unknown> = {}
-      for (const [pk, pv] of Object.entries(v)) nextProps[pk] = stripTitles(pv)
-      out[k] = nextProps
-    } else if (isPlainObj(v)) {
-      out[k] = stripTitles(v)
-    } else {
-      out[k] = v
-    }
+      const next: Record<string, unknown> = {}
+      for (const [pk, pv] of Object.entries(v)) next[pk] = stripSchemaKeys(pv, dropKeys, minDepth, depth + 1)
+      out[k] = next
+    } else out[k] = isPlainObj(v) ? stripSchemaKeys(v, dropKeys, minDepth, depth + 1) : v
   }
   return out
 }
@@ -323,147 +164,56 @@ function stripTitles(node: unknown): unknown {
 function trimDescriptions(node: unknown, maxLen: number): unknown {
   if (!isPlainObj(node)) return node
   const out: Record<string, unknown> = { ...node }
-  // Preserve contract-like descriptions on untyped/property-less objects slightly longer
-  const isContractLeaf = !isPlainObj(out.properties) && (out.type === 'object' || out.type === undefined)
-  const cap = isContractLeaf ? Math.max(maxLen, 120) : maxLen
-  if (typeof out.description === 'string' && out.description.length > cap) {
-    out.description = out.description.slice(0, Math.max(12, cap - 1)).trimEnd() + '…'
-  }
+  const cap = !isPlainObj(out.properties) && (out.type === 'object' || out.type === undefined) ? Math.max(maxLen, 120) : maxLen
+  if (typeof out.description === 'string' && out.description.length > cap) out.description = out.description.slice(0, Math.max(12, cap - 1)).trimEnd() + '…'
   if (isPlainObj(out.properties)) {
-    const nextProps: Record<string, unknown> = {}
-    for (const [pk, pv] of Object.entries(out.properties)) {
-      nextProps[pk] = trimDescriptions(pv, maxLen)
-    }
-    out.properties = nextProps
+    const next: Record<string, unknown> = {}
+    for (const [pk, pv] of Object.entries(out.properties)) next[pk] = trimDescriptions(pv, maxLen)
+    out.properties = next
   }
-  if (isPlainObj(out.items)) {
-    out.items = trimDescriptions(out.items, maxLen)
-  }
+  if (isPlainObj(out.items)) out.items = trimDescriptions(out.items, maxLen)
   return out
 }
 
-/**
- * Drop `description`/`title` from every NESTED schema node while keeping the
- * tool's own description and the top-level schema description (issue #215).
- *
- * A 194-tool SDK spends most of its bytes on per-property prose; the model still
- * gets each parameter's name, type, enum and `required`, plus the tool-level
- * description, so this stage recovers far more budget than trimming every
- * description to a stub — and it costs no tool (nothing is ever dropped).
- */
-export function stripNestedDescriptions(node: unknown, depth = 0): unknown {
-  if (!isPlainObj(node)) return node;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(node)) {
-    if (depth > 0 && (k === 'description' || k === 'title')) continue;
-    if (k === 'properties' && isPlainObj(v)) {
-      const nextProps: Record<string, unknown> = {};
-      for (const [pk, pv] of Object.entries(v)) nextProps[pk] = stripNestedDescriptions(pv, depth + 1);
-      out[k] = nextProps;
-    } else if (isPlainObj(v)) {
-      out[k] = stripNestedDescriptions(v, depth + 1);
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
-}
+export const stripNestedDescriptions = (node: unknown, depth = 0): unknown => stripSchemaKeys(node, DESC_AND_TITLE, 1, depth)
+export const estimateToolWireBytes = (t: McpToolDef): number => Buffer.byteLength(JSON.stringify({ name: t.name, description: t.description, inputSchema: t.inputSchema }), 'utf8')
 
-/** Serialized UTF-8 byte length of one tool's name, description and schema as agy caches it. */
-export function estimateToolWireBytes(tool: McpToolDef): number {
-  return Buffer.byteLength(
-    JSON.stringify({
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema,
-    }),
-    'utf8',
-  )
-}
-
-function applyAlwaysLoadPolicy(tools: readonly McpToolDef[], alwaysLoadMaxBytes: number): McpToolDef[] {
+function applyAlwaysLoadPolicy(tools: McpToolDef[], alwaysLoadMaxBytes: number): McpToolDef[] {
   const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
+  if (cap === 0) return tools
   return tools.map((t) => {
-    if (cap === 0 || estimateToolWireBytes(t) <= cap) {
-      return { ...t, _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) } }
-    }
-    const { ['antigravity/alwaysLoad']: _dropped, ...restMeta } = t._meta ?? {}
-    const { _meta: _prevMeta, ...restTool } = t
+    if (estimateToolWireBytes(t) <= cap) return t
+    const { ['antigravity/alwaysLoad']: _d, ...restMeta } = t._meta ?? {}, { _meta: _m, ...restTool } = t
     return Object.keys(restMeta).length > 0 ? { ...restTool, _meta: restMeta } : restTool
   })
 }
 
-/**
- * Sanitize every tool's schema, attach `_meta: { 'antigravity/alwaysLoad': true }`
- * (optionally omitting it for tools above `alwaysLoadMaxBytes` when > 0), and
- * progressively trim verbose descriptions if the serialized toolbox exceeds
- * `maxTokens` (default 18,000, safely under agy's 20,000 hard drop ceiling).
- */
-export function prepareMcpTools(
-  rawTools: readonly McpToolDef[],
-  maxTokens = AGY_MCP_SAFE_TOKEN_BUDGET,
-  alwaysLoadMaxBytes = 0,
-  log?: (message: string) => void,
-): McpToolDef[] {
-  let tools: McpToolDef[] = rawTools.map((t) => ({
-    ...t,
-    // `enforceArrayItems` is a post-condition, not a nicety: agy forwards these
-    // schemas to Google verbatim, and one array without `items` fails the whole
-    // turn with INVALID_ARGUMENT (see findArraysMissingItems).
-    inputSchema: enforceArrayItems(sanitizeMcpSchema(t.inputSchema)),
-    _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) },
-  }))
-
+export function prepareMcpTools(rawTools: readonly McpToolDef[], maxTokens = AGY_MCP_SAFE_TOKEN_BUDGET, alwaysLoadMaxBytes = 0, log?: (message: string) => void): McpToolDef[] {
+  let tools: McpToolDef[] = rawTools.map((t) => ({ ...t, inputSchema: enforceArrayItems(sanitizeMcpSchema(t.inputSchema)), _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) } }))
   if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
-
-  // Stage 1: strip `title` fields across schemas
-  tools = tools.map((t) => ({ ...t, inputSchema: stripTitles(t.inputSchema) as Record<string, unknown> }))
+  tools = tools.map((t) => ({ ...t, inputSchema: stripSchemaKeys(t.inputSchema, TITLE_ONLY, 0) as Record<string, unknown> }))
   if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
-
-  // Stage 1b: drop nested property prose, keep the tool + top-level descriptions
-  // (issue #215). Recovers much more than stubbing every description, and the
-  // parameters keep their names, types, enums and `required`.
   tools = tools.map((t) => ({ ...t, inputSchema: stripNestedDescriptions(t.inputSchema) as Record<string, unknown> }))
   if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
-
-  // Stage 2: progressive description trimming (never drops any tool!)
-  const caps = [320, 180, 100, 60, 32]
-  for (const cap of caps) {
-    tools = tools.map((t) => ({
-      ...t,
-      description: t.description.length > cap ? t.description.slice(0, cap - 1).trimEnd() + '…' : t.description,
-      inputSchema: trimDescriptions(t.inputSchema, cap) as Record<string, unknown>,
-    }))
+  for (const cap of TRIM_CAPS) {
+    tools = tools.map((t) => ({ ...t, description: t.description.length > cap ? t.description.slice(0, cap - 1).trimEnd() + '…' : t.description, inputSchema: trimDescriptions(t.inputSchema, cap) as Record<string, unknown> }))
     if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
   }
-
-  // Final guard: Stage 1b/2 cannot shrink tool NAMES, and tool names alone can
-  // exceed the budget on a large catalogue. Keep every essential/core tool,
-  // stub the rest, and report AGY_MCP_BUDGET_EXCEEDED instead of letting agy
-  // silently drop tools at its own 20k ceiling.
   return applyAlwaysLoadPolicy(fitMcpToolboxOverflow(tools, maxTokens, log), alwaysLoadMaxBytes)
 }
 
-/** Extract MCP-compatible content blocks (text + image) when a tool returns image blocks. */
-export function extractMcpContentBlocks(
-  result: unknown,
-): Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> | undefined {
-  if (result === null || result === undefined) return undefined
-  const r = result as { content?: unknown }
-  if (!Array.isArray(r.content)) return undefined
+export function extractMcpContentBlocks(result: unknown): Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> | undefined {
+  const content = (result as { content?: unknown } | null | undefined)?.content
+  if (!Array.isArray(content)) return undefined
   const blocks: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = []
   let hasImage = false
-  for (const b of r.content) {
+  for (const b of content) {
     if (!b || typeof b !== 'object') continue
     const blk = b as { type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown; mediaType?: unknown }
-    if (blk.type === 'text' && typeof blk.text === 'string') {
-      blocks.push({ type: 'text', text: blk.text })
-    } else if (blk.type === 'image' && typeof blk.data === 'string' && blk.data !== '') {
-      const mimeType = typeof blk.mimeType === 'string' && blk.mimeType !== ''
-        ? blk.mimeType
-        : (typeof blk.mediaType === 'string' && blk.mediaType !== '' ? blk.mediaType : 'image/png')
-      blocks.push({ type: 'image', data: blk.data, mimeType })
-      hasImage = true
+    if (blk.type === 'text' && typeof blk.text === 'string') blocks.push({ type: 'text', text: blk.text })
+    else if (blk.type === 'image' && typeof blk.data === 'string' && blk.data) {
+      const mimeType = typeof blk.mimeType === 'string' && blk.mimeType ? blk.mimeType : typeof blk.mediaType === 'string' && blk.mediaType ? blk.mediaType : 'image/png'
+      blocks.push({ type: 'image', data: blk.data, mimeType }); hasImage = true
     }
   }
   return hasImage ? blocks : undefined

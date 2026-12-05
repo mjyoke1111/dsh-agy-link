@@ -3,36 +3,18 @@ import type { ModelFamily } from '../common/pool-types.ts'
 import type { ActiveRunView } from '../provider/prompt.ts'
 import type { RunRecording } from './recording.ts'
 
-export interface LiveSessionAccount {
-  accountId: string
-  family: ModelFamily
-}
+export interface LiveSessionAccount { accountId: string; family: ModelFamily }
+interface PendingEntry extends LiveSessionAccount { token: symbol }
 
-interface PendingEntry extends LiveSessionAccount {
-  token: symbol
-}
-
-/**
- * Owns `activeRuns` (steer preemption, live progress, continuation) and the
- * brief pre-spawn `pending` window between `selectSessionAccount()` and
- * `registerActiveRun()`, so the header badge never reports an older stale
- * binding while a turn is queueing or executing.
- */
 export class ActiveRunTracker {
   private readonly active = new Map<string, RunRecording>()
   private readonly pending = new Map<string, PendingEntry>()
-  /** Monotonic per-session generation so late-settling preempted runs stay superseded even after the newer run finishes. */
   private readonly latestGen = new Map<string, number>()
   private readonly recGen = new WeakMap<RunRecording, number>()
   private genSeq = 0
 
-  get(sessionKey: string): RunRecording | undefined {
-    return this.active.get(sessionKey)
-  }
-
-  get size(): number {
-    return this.active.size
-  }
+  get(sessionKey: string): RunRecording | undefined { return this.active.get(sessionKey) }
+  get size(): number { return this.active.size }
 
   register(sessionKey: string, rec: RunRecording): void {
     const gen = ++this.genSeq
@@ -40,50 +22,33 @@ export class ActiveRunTracker {
     this.latestGen.set(sessionKey, gen)
     if (this.latestGen.size > 256) {
       const oldest = this.latestGen.keys().next().value
-      if (oldest !== undefined && oldest !== sessionKey && !this.active.has(oldest)) {
-        this.latestGen.delete(oldest)
-      }
+      if (oldest !== undefined && oldest !== sessionKey && !this.active.has(oldest)) this.latestGen.delete(oldest)
     }
     this.active.set(sessionKey, rec)
   }
 
-  /** Map-compatible alias kept for callers/tests inspecting activeRuns directly. */
-  set(sessionKey: string, rec: RunRecording): this {
-    this.register(sessionKey, rec)
-    return this
-  }
-
-  delete(sessionKey: string): boolean {
-    return this.active.delete(sessionKey)
-  }
-
-  unregister(sessionKey: string, rec: RunRecording): void {
-    if (this.active.get(sessionKey) === rec) this.active.delete(sessionKey)
-  }
+  set(sessionKey: string, rec: RunRecording): this { this.register(sessionKey, rec); return this }
+  delete(sessionKey: string): boolean { return this.active.delete(sessionKey) }
+  unregister(sessionKey: string, rec: RunRecording): void { if (this.active.get(sessionKey) === rec) this.active.delete(sessionKey) }
 
   isSuperseded(sessionKey: string, rec: RunRecording): boolean {
     const cur = this.active.get(sessionKey)
     if (cur !== undefined && cur !== rec) return true
-    const mine = this.recGen.get(rec)
-    const latest = this.latestGen.get(sessionKey)
+    const mine = this.recGen.get(rec), latest = this.latestGen.get(sessionKey)
     return mine !== undefined && latest !== undefined && latest > mine
   }
 
   promptView(sessionKey: string): ActiveRunView | undefined {
     const rec = this.active.get(sessionKey)
-    if (rec === undefined) return undefined
-    return {
-      isSettled: rec.isSettled,
-      conversationId: rec.conversationId,
-      ...(rec.accountHome === undefined ? {} : { accountHome: rec.accountHome }),
-    }
+    if (!rec) return undefined
+    return { isSettled: rec.isSettled, conversationId: rec.conversationId, ...(rec.accountHome === undefined ? {} : { accountHome: rec.accountHome }) }
   }
 
   attemptHooks() {
     return {
-      registerActiveRun: (key: string, r: RunRecording) => this.register(key, r),
-      unregisterActiveRun: (key: string, r: RunRecording) => this.unregister(key, r),
-      isSuperseded: (key: string, r: RunRecording) => this.isSuperseded(key, r),
+      registerActiveRun: (k: string, r: RunRecording) => this.register(k, r),
+      unregisterActiveRun: (k: string, r: RunRecording) => this.unregister(k, r),
+      isSuperseded: (k: string, r: RunRecording) => this.isSuperseded(k, r),
     }
   }
 
@@ -94,18 +59,16 @@ export class ActiveRunTracker {
   }
 
   clearPending(sessionKey: string, token: symbol): void {
-    if (this.pending.get(sessionKey)?.token === token) {
-      this.pending.delete(sessionKey)
-    }
+    if (this.pending.get(sessionKey)?.token === token) this.pending.delete(sessionKey)
   }
 
   activeAccountFor(sessionKey: string): LiveSessionAccount | undefined {
-    if (sessionKey === '') return undefined
+    if (!sessionKey) return undefined
     const live = this.active.get(sessionKey)
-    if (live !== undefined && !live.isSettled && live.accountId !== undefined && live.family !== undefined) {
+    if (live && !live.isSettled && live.accountId !== undefined && live.family !== undefined) {
       return { accountId: live.accountId, family: live.family }
     }
     const pend = this.pending.get(sessionKey)
-    return pend !== undefined ? { accountId: pend.accountId, family: pend.family } : undefined
+    return pend ? { accountId: pend.accountId, family: pend.family } : undefined
   }
 }

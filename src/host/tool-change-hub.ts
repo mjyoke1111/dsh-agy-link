@@ -1,13 +1,3 @@
-// Tool-set change broadcast for the reverse MCP bridge (issue #257).
-//
-// `bridge.mjs` advertises MCP `tools.listChanged`, but the tool set is computed
-// per DSH model step, so the client has to be told when it changes. The bridge
-// process parks a `/tools/wait` request; this hub wakes every waiter on a bump
-// and the script forwards `notifications/tools/list_changed`.
-//
-// Bounded on purpose: at most one parked response per agy process, a hard cap
-// for misbehaving clients, a timeout, and abort support so a disconnected
-// client cannot leave a response behind.
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 export const TOOL_WAITERS_MAX = 64
@@ -17,45 +7,16 @@ export const TOOL_WAIT_MAX_MS = 25_000
 export class ToolChangeHub {
   private epoch = 0
   private readonly waiters = new Set<() => void>()
+  current(): number { return this.epoch }
+  noteChanged(): void { this.epoch += 1; this.releaseAll() }
+  releaseAll(): void { const list = [...this.waiters]; this.waiters.clear(); for (const w of list) w() }
 
-  /** Monotonic counter; clients compare it instead of the tool payload. */
-  current(): number {
-    return this.epoch
-  }
-
-  /** Announce a potential tool-set change and release every parked waiter. */
-  noteChanged(): void {
-    this.epoch += 1
-    const waiters = [...this.waiters]
-    this.waiters.clear()
-    for (const wake of waiters) wake()
-  }
-
-  /** Release every waiter without changing the epoch (bridge shutdown). */
-  releaseAll(): void {
-    const waiters = [...this.waiters]
-    this.waiters.clear()
-    for (const wake of waiters) wake()
-  }
-
-  /**
-   * Resolve when the epoch differs from `wanted`, the timeout elapses, or the
-   * caller aborts. Returns the epoch observed at resolution time.
-   */
   async waitForChange(wanted: number, timeoutMs: number, signal: AbortSignal): Promise<number> {
     if (wanted !== this.epoch || this.waiters.size >= TOOL_WAITERS_MAX || signal.aborted) return this.epoch
     await new Promise<void>((resolve) => {
       let settled = false
-      let timer: NodeJS.Timeout | null = null
-      const done = (): void => {
-        if (settled) return
-        settled = true
-        if (timer !== null) clearTimeout(timer)
-        this.waiters.delete(done)
-        signal.removeEventListener('abort', done)
-        resolve()
-      }
-      timer = setTimeout(done, Math.min(TOOL_WAIT_MAX_MS, Math.max(0, timeoutMs)))
+      const done = (): void => { if (settled) return; settled = true; clearTimeout(timer); this.waiters.delete(done); signal.removeEventListener('abort', done); resolve() }
+      const timer = setTimeout(done, Math.min(TOOL_WAIT_MAX_MS, Math.max(0, timeoutMs)))
       timer.unref?.()
       this.waiters.add(done)
       signal.addEventListener('abort', done, { once: true })
@@ -64,28 +25,14 @@ export class ToolChangeHub {
   }
 }
 
-/** Handle `/tools/version` and `/tools/wait` HTTP endpoints; returns true when handled. */
-export async function handleToolChangeRoute(
-  hub: ToolChangeHub,
-  req: IncomingMessage,
-  res: ServerResponse,
-  parsedUrl: URL,
-  sendJson: (res: ServerResponse, status: number, body: unknown) => void,
-): Promise<boolean> {
+export async function handleToolChangeRoute(hub: ToolChangeHub, req: IncomingMessage, res: ServerResponse, parsedUrl: URL, sendJson: (res: ServerResponse, status: number, body: unknown) => void): Promise<boolean> {
   if (req.method !== 'GET' && req.method !== 'POST') return false
-  if (parsedUrl.pathname === '/tools/version') {
-    sendJson(res, 200, { epoch: hub.current() })
-    return true
-  }
+  if (parsedUrl.pathname === '/tools/version') { sendJson(res, 200, { epoch: hub.current() }); return true }
   if (parsedUrl.pathname === '/tools/wait') {
-    const wantedRaw = Number(parsedUrl.searchParams.get('epoch') ?? '-1')
-    const wanted = Number.isFinite(wantedRaw) ? Math.floor(wantedRaw) : -1
-    const timeoutRaw = Number(parsedUrl.searchParams.get('timeoutMs') ?? String(TOOL_WAIT_DEFAULT_MS))
-    const timeoutMs = Number.isFinite(timeoutRaw) ? Math.floor(timeoutRaw) : TOOL_WAIT_DEFAULT_MS
-    const abort = new AbortController()
-    const onClose = (): void => abort.abort()
+    const wRaw = Number(parsedUrl.searchParams.get('epoch') ?? '-1'), tRaw = Number(parsedUrl.searchParams.get('timeoutMs') ?? String(TOOL_WAIT_DEFAULT_MS))
+    const abort = new AbortController(), onClose = (): void => abort.abort()
     res.once('close', onClose)
-    const epoch = await hub.waitForChange(wanted, timeoutMs, abort.signal)
+    const epoch = await hub.waitForChange(Number.isFinite(wRaw) ? Math.floor(wRaw) : -1, Number.isFinite(tRaw) ? Math.floor(tRaw) : TOOL_WAIT_DEFAULT_MS, abort.signal)
     res.off('close', onClose)
     if (!res.writableEnded && !res.destroyed) sendJson(res, 200, { epoch })
     return true

@@ -1,347 +1,130 @@
-// Deferred, best-effort housekeeping that must NOT run on the plugin-load path.
-//
-// Everything here used to run inline from runBootHygiene(): sweeping staging
-// dirs, pruning old logs, mirroring the whole ecosystem into every isolated
-// account home, and (implicitly) leaving agy's per-conversation presence locks
-// and orphaned MCP servers behind. On a pool of 8 accounts that is a few
-// hundred file stats plus a full ecosystem copy before the first frame, and the
-// leftovers accumulate on every start.
-//
-// The rule now: at boot, only do what a turn immediately depends on
-// (credentials, store hygiene). Everything else waits for an idle moment, runs
-// once, and reports a single summary line.
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+// Deferred idle housekeeping: stale presence locks, orphaned MCP processes, and startup cost diagnostics.
+import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
+import { readJsonCached, statSafe } from '../common/fast-io.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
 import { parseCimDate, pidAlive, readProcessTable, readProcessTableAsync, type ProcessRow } from '../runtime/agy/process-table.ts'
 
-// Re-exported so existing diagnostics/scripts keep one import site for the
-// machine process table.
 export { parseCimDate, pidAlive, readProcessTable, readProcessTableAsync, type ProcessRow }
+export interface MaintenanceDeps {
+  accounts: () => readonly ManagedAccount[]; sweepStaging: () => number; sweepLogs: () => number
+  syncEcosystem?: () => void | Promise<unknown>; log: (msg: string) => void; reapOrphans: boolean; now?: () => number
+}
 
-/** Presence locks older than this are certainly from finished conversations. */
 export const PRESENCE_LOCK_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const MIN_ORPHAN_AGE_MS = 5 * 60 * 1000
+const MCP_SERVER_RE = /(?:^|[\s\\/._-])(?:(?:godot|blender|computer-use|chrome-devtools|playwright|filesystem|github|fetch|memory|sqlite|postgres|context7|sequential-thinking)-mcp|mcp-(?:server|sanitize|proxy)|mcp-sanitize\.mjs|bridge\.mjs)(?:$|\b|[@\s\\/._-])/i
+const OWN_SHIM_RE = /(?:^|[\s\\/])(?:mcp-sanitize\.mjs|dsh-agy-link[\\/]dist[\\/]bridge\.mjs)(?:$|[\s"'])/i
+const NPX_RE = /(^|[\\/\s])npx(\.cmd)?(\s|$)/i
 
-/**
- * agy writes a zero-byte `<conversation-id>.lock` into
- * `<account>/.gemini/antigravity-cli/presence/` for every conversation and never
- * removes it. Hundreds of them pile up across a pool; they are pure noise once
- * the conversation is a day old (agy recreates one on demand).
- *
- * Returns the number of files removed. Never throws.
- */
+export const presenceDirOf = (accountDir: string): string => join(accountDir, '.gemini', 'antigravity-cli', 'presence')
+
 export function sweepStalePresenceLocks(accountDir: string, now = Date.now(), maxAgeMs = PRESENCE_LOCK_MAX_AGE_MS): number {
-  const dir = join(accountDir, '.gemini', 'antigravity-cli', 'presence')
+  const dir = presenceDirOf(accountDir)
   let names: string[]
-  try {
-    names = readdirSync(dir)
-  } catch {
-    return 0
-  }
+  try { names = readdirSync(dir) } catch { return 0 }
   let removed = 0
   for (const name of names) {
     if (!name.endsWith('.lock')) continue
-    const full = join(dir, name)
-    try {
-      const st = statSync(full)
-      if (!st.isFile() || now - st.mtimeMs < maxAgeMs) continue
-      rmSync(full, { force: true })
-      removed++
-    } catch {
-      // a lock another process is holding: leave it
-    }
+    const full = join(dir, name), st = statSafe(full)
+    if (st?.isFile() && now - st.mtimeMs >= maxAgeMs) try { rmSync(full, { force: true }); removed++ } catch { /* held */ }
   }
   return removed
 }
 
-/**
- * Explicit MCP server / bridge command-line patterns safe to reap once orphaned.
- * Never matches bare `'mcp'` substrings (which would falsely kill unrelated tools
- * such as `icmp`, `cmpt`, or user paths containing `mcpherson`).
- */
-const MCP_SERVER_RE =
-  /(?:^|[\s\\/._-])(?:(?:godot|blender|computer-use|chrome-devtools|playwright|filesystem|github|fetch|memory|sqlite|postgres|context7|sequential-thinking)-mcp|mcp-(?:server|sanitize|proxy)|mcp-sanitize\.mjs|bridge\.mjs)(?:$|\b|[@\s\\/._-])/i
-
-/** Shims owned exclusively by dsh-agy-link (safe to reap even when reparented to POSIX PID 1). */
-const OWN_SHIM_RE = /(?:^|[\s\\/])(?:mcp-sanitize\.mjs|dsh-agy-link[\\/]dist[\\/]bridge\.mjs)(?:$|[\s"'])/i
-
-function looksLikeMcpServer(commandLine: string): boolean {
-  return MCP_SERVER_RE.test(commandLine)
-}
-
-/**
- * Orphans worth killing: an MCP-server-looking process whose parent is gone and
- * which has been running long enough that it cannot be a server booting for a
- * live agy process. Pure so tests can drive it with a fake process table.
- *
- * A row with an UNKNOWN start time is never killed: `ConvertTo-Json` renders CIM
- * `CreationDate` as `/Date(…)/`, and a parse failure must degrade to "leave it
- * alone", not to "age 0, kill it".
- */
-export function pickOrphanMcpProcesses(
-  rows: readonly ProcessRow[],
-  isAlive: (pid: number) => boolean,
-  now = Date.now(),
-  minAgeMs = MIN_ORPHAN_AGE_MS,
-): number[] {
-  const pids = new Set(rows.map((r) => r.pid))
-  const out: number[] = []
-  for (const row of rows) {
-    if (row.pid <= 0 || row.pid === process.pid) continue
-    if (row.parentPid === 0) continue
-    const reparentedOwnShim = row.parentPid === 1 && OWN_SHIM_RE.test(row.commandLine)
-    // A live parent inside the table is not orphaned even if kill(0) lies,
-    // except POSIX PID 1 reparenting for shims owned exclusively by dsh-agy-link.
-    if (!reparentedOwnShim) {
-      if (pids.has(row.parentPid)) continue
-      if (isAlive(row.parentPid)) continue
-    }
-    if (!looksLikeMcpServer(row.commandLine)) continue
-    if (row.startedAtMs <= 0) continue
-    if (now - row.startedAtMs < minAgeMs) continue
-    out.push(row.pid)
+export function pickOrphanMcpProcesses(rows: readonly ProcessRow[], isAlive: (pid: number) => boolean, now = Date.now(), minAgeMs = MIN_ORPHAN_AGE_MS): number[] {
+  const pids = new Set(rows.map((r) => r.pid)), out: number[] = []
+  for (const r of rows) {
+    if (r.pid <= 0 || r.pid === process.pid || r.parentPid === 0) continue
+    const own = r.parentPid === 1 && OWN_SHIM_RE.test(r.commandLine)
+    if (!own && (pids.has(r.parentPid) || isAlive(r.parentPid))) continue
+    if (MCP_SERVER_RE.test(r.commandLine) && r.startedAtMs > 0 && now - r.startedAtMs >= minAgeMs) out.push(r.pid)
   }
   return out
 }
 
-/** Kill one orphan MCP process. Windows needs `/T /F`; POSIX escalates. */
 export function killOrphan(pid: number): void {
   try {
-    if (process.platform === 'win32') {
-      const child = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-      child.on('error', () => {})
-      return
-    }
-    process.kill(pid, 'SIGTERM')
-  } catch {
-    // already gone
-  }
+    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {})
+    else process.kill(pid, 'SIGTERM')
+  } catch { /* gone */ }
 }
 
-/**
- * Reap orphaned MCP servers left behind by agy processes that exited without
- * killing their children (agy's `models` / `/usage` / `--version` probes do
- * exactly that). Returns the pids killed.
- */
-export function reapOrphanedMcpServers(now = Date.now(), minAgeMs = MIN_ORPHAN_AGE_MS): number[] {
-  const rows = readProcessTable()
-  if (rows.length === 0) return []
-  const pids = pickOrphanMcpProcesses(rows, pidAlive, now, minAgeMs)
+const reapRows = (rows: readonly ProcessRow[], now: number, minAgeMs: number): number[] => {
+  const pids = rows.length ? pickOrphanMcpProcesses(rows, pidAlive, now, minAgeMs) : []
   for (const pid of pids) killOrphan(pid)
   return pids
 }
+export const reapOrphanedMcpServers = (now = Date.now(), minAgeMs = MIN_ORPHAN_AGE_MS): number[] => reapRows(readProcessTable(), now, minAgeMs)
+export const reapOrphanedMcpServersAsync = async (now = Date.now(), minAgeMs = MIN_ORPHAN_AGE_MS): Promise<number[]> => reapRows(await readProcessTableAsync(), now, minAgeMs)
 
-/** Non-blocking variant of {@link reapOrphanedMcpServers} using async process table reads. */
-export async function reapOrphanedMcpServersAsync(now = Date.now(), minAgeMs = MIN_ORPHAN_AGE_MS): Promise<number[]> {
-  const rows = await readProcessTableAsync()
-  if (rows.length === 0) return []
-  const pids = pickOrphanMcpProcesses(rows, pidAlive, now, minAgeMs)
-  for (const pid of pids) killOrphan(pid)
-  return pids
-}
-
-/** Where the per-account presence locks live (exported for diagnostics). */
-export function presenceDirOf(accountDir: string): string {
-  return join(accountDir, '.gemini', 'antigravity-cli', 'presence')
-}
-
-export interface MaintenanceDeps {
-  /** Read lazily: accounts are added and removed while DSH runs. */
-  accounts: () => readonly ManagedAccount[]
-  sweepStaging: () => number
-  sweepLogs: () => number
-  syncEcosystem?: () => void | Promise<unknown>
-  log: (msg: string) => void
-  /** Opt-out for operators who do not want the plugin touching any process. */
-  reapOrphans: boolean
-  now?: () => number
-}
-
-function collectMaintenanceSteps(
-  deps: MaintenanceDeps,
-  now: number,
-): { presence: number; staging: number; logs: number } {
-  let presence = 0
-  let accounts: readonly ManagedAccount[] = []
-  try {
-    accounts = deps.accounts()
-  } catch {
-    accounts = []
-  }
-  for (const acc of accounts) {
-    if (!acc.dir || acc.systemHome === true) continue
-    try {
-      presence += sweepStalePresenceLocks(acc.dir, now)
-    } catch {
-      // ignore
-    }
-  }
-  let staging = 0
-  try {
-    staging = deps.sweepStaging()
-  } catch {
-    // ignore
-  }
-  let logs = 0
-  try {
-    logs = deps.sweepLogs()
-  } catch {
-    // ignore
-  }
+function collectMaintenanceSteps(deps: MaintenanceDeps, now: number): { presence: number; staging: number; logs: number } {
+  let presence = 0, staging = 0, logs = 0, accounts: readonly ManagedAccount[] = []
+  try { accounts = deps.accounts() } catch { /* ignore */ }
+  for (const acc of accounts) if (acc.dir && acc.systemHome !== true) try { presence += sweepStalePresenceLocks(acc.dir, now) } catch { /* ignore */ }
+  try { staging = deps.sweepStaging() } catch { /* ignore */ }
+  try { logs = deps.sweepLogs() } catch { /* ignore */ }
   return { presence, staging, logs }
 }
 
-function logMaintenanceSummary(
-  log: (msg: string) => void,
-  result: { presence: number; staging: number; logs: number; reaped: number[] },
-): void {
-  const parts: string[] = []
-  if (result.presence > 0) parts.push(result.presence + ' stale presence lock(s)')
-  if (result.staging > 0) parts.push(result.staging + ' staging dir(s)')
-  if (result.logs > 0) parts.push(result.logs + ' old log(s)')
-  if (result.reaped.length > 0) parts.push(result.reaped.length + ' orphaned MCP process(es)')
+function logSummary(log: (msg: string) => void, r: { presence: number; staging: number; logs: number; reaped: number[] }): void {
+  const parts = [
+    r.presence > 0 ? `${r.presence} stale presence lock(s)` : '',
+    r.staging > 0 ? `${r.staging} staging dir(s)` : '',
+    r.logs > 0 ? `${r.logs} old log(s)` : '',
+    r.reaped.length > 0 ? `${r.reaped.length} orphaned MCP process(es)` : '',
+  ].filter(Boolean)
   if (parts.length > 0) log('[agy-link] maintenance: swept ' + parts.join(', '))
 }
 
-/** One maintenance pass; each step is isolated so a failure cannot skip the rest. */
 export function runMaintenancePass(deps: MaintenanceDeps): { presence: number; staging: number; logs: number; reaped: number[] } {
-  const now = (deps.now ?? Date.now)()
-  const { presence, staging, logs } = collectMaintenanceSteps(deps, now)
+  const now = (deps.now ?? Date.now)(), base = collectMaintenanceSteps(deps, now)
   let reaped: number[] = []
-  if (deps.reapOrphans) {
-    try {
-      reaped = reapOrphanedMcpServers(now)
-    } catch {
-      reaped = []
-    }
-  }
-  try {
-    void deps.syncEcosystem?.()
-  } catch {
-    // ignore
-  }
-  const result = { presence, staging, logs, reaped }
-  logMaintenanceSummary(deps.log, result)
-  return result
+  if (deps.reapOrphans) try { reaped = reapOrphanedMcpServers(now) } catch { /* ignore */ }
+  try { void deps.syncEcosystem?.() } catch { /* ignore */ }
+  const result = { ...base, reaped }; logSummary(deps.log, result); return result
 }
 
-/** Non-blocking maintenance pass that awaits async process reaping and ecosystem sync. */
-export async function runMaintenancePassAsync(
-  deps: MaintenanceDeps,
-): Promise<{ presence: number; staging: number; logs: number; reaped: number[] }> {
-  const now = (deps.now ?? Date.now)()
-  const { presence, staging, logs } = collectMaintenanceSteps(deps, now)
+export async function runMaintenancePassAsync(deps: MaintenanceDeps): Promise<{ presence: number; staging: number; logs: number; reaped: number[] }> {
+  const now = (deps.now ?? Date.now)(), base = collectMaintenanceSteps(deps, now)
   let reaped: number[] = []
-  if (deps.reapOrphans) {
-    try {
-      reaped = await reapOrphanedMcpServersAsync(now)
-    } catch {
-      reaped = []
-    }
-  }
-  try {
-    await deps.syncEcosystem?.()
-  } catch {
-    // ignore
-  }
-  const result = { presence, staging, logs, reaped }
-  logMaintenanceSummary(deps.log, result)
-  return result
+  if (deps.reapOrphans) try { reaped = await reapOrphanedMcpServersAsync(now) } catch { /* ignore */ }
+  try { await deps.syncEcosystem?.() } catch { /* ignore */ }
+  const result = { ...base, reaped }; logSummary(deps.log, result); return result
 }
 
-/**
- * Schedule the deferred pass. Runs once shortly after boot (after the boot
- * probe has had its idle window) and then on a long interval, always unref'd so
- * it can never hold DSH open.
- */
-export function scheduleBootMaintenance(
-  deps: MaintenanceDeps,
-  options: { initialDelayMs?: number; intervalMs?: number } = {},
-): () => void {
-  const initial = options.initialDelayMs ?? 12_000
-  const interval = options.intervalMs ?? 30 * 60_000
-  let stopped = false
-  let running = false
-  const pass = (): void => {
-    if (stopped || running) return
-    running = true
-    void runMaintenancePassAsync(deps)
-      .catch(() => undefined)
-      .finally(() => {
-        running = false
-      })
-  }
-  const first = setTimeout(pass, initial)
-  first.unref?.()
-  const timer = setInterval(pass, interval)
-  timer.unref?.()
-  return () => {
-    stopped = true
-    clearTimeout(first)
-    clearInterval(timer)
-  }
+export function scheduleBootMaintenance(deps: MaintenanceDeps, options: { initialDelayMs?: number; intervalMs?: number } = {}): () => void {
+  let stopped = false, running = false
+  const pass = (): void => { if (!stopped && !running) { running = true; void runMaintenancePassAsync(deps).catch(() => undefined).finally(() => { running = false }) } }
+  const first = setTimeout(pass, options.initialDelayMs ?? 12_000), timer = setInterval(pass, options.intervalMs ?? 30 * 60_000)
+  first.unref?.(); timer.unref?.()
+  return () => { stopped = true; clearTimeout(first); clearInterval(timer) }
 }
-/**
- * Startup-cost lines for `/agy doctor`: what the NEXT agy spawn will pay before
- * it can answer, and what the previous runs left behind.
- *
- * `agy` forks every server in the MCP registry for `models` / `/usage` /
- * `--version`, so a registry entry pinned to `@latest` re-resolves against the
- * npm registry on every single spawn (~1.4 s each) and multiplies by the number
- * of accounts being probed.
- */
-export function describeStartupCost(
-  registryFile: string,
-  accounts: readonly ManagedAccount[],
-  now = Date.now(),
-): string[] {
-  const lines: string[] = []
-  const isolated = accounts.filter((a) => a.dir !== undefined && a.dir !== '' && a.systemHome !== true)
-  lines.push('- startup cost: ' + accounts.length + ' pool account(s), ' + isolated.length + ' with an isolated home')
+
+export function describeStartupCost(registryFile: string, accounts: readonly ManagedAccount[], now = Date.now()): string[] {
+  const isolated = accounts.filter((a) => !!a.dir && a.systemHome !== true)
+  const lines = [`- startup cost: ${accounts.length} pool account(s), ${isolated.length} with an isolated home`]
   let staleLocks = 0
   for (const acc of isolated) {
-    if (!acc.dir) continue
     try {
-      const dir = presenceDirOf(acc.dir)
-      for (const name of readdirSync(dir)) {
-        if (!name.endsWith('.lock')) continue
-        try {
-          if (now - statSync(join(dir, name)).mtimeMs >= PRESENCE_LOCK_MAX_AGE_MS) staleLocks++
-        } catch {
-          // ignore
-        }
-      }
-    } catch {
-      // no presence dir for this account
-    }
+      const dir = presenceDirOf(acc.dir!)
+      for (const name of readdirSync(dir)) if (name.endsWith('.lock')) { const st = statSafe(join(dir, name)); if (st && now - st.mtimeMs >= PRESENCE_LOCK_MAX_AGE_MS) staleLocks++ }
+    } catch { /* no presence dir */ }
   }
-  if (staleLocks > 0) {
-    lines.push('  - ' + staleLocks + ' stale presence lock(s) — swept automatically by the deferred maintenance pass')
-  }
-  let servers: Array<[string, unknown]> = []
-  try {
-    const raw = readFileSync(registryFile, 'utf8')
-    const parsed = JSON.parse(raw) as { mcpServers?: Record<string, unknown> }
-    if (parsed.mcpServers && typeof parsed.mcpServers === 'object') servers = Object.entries(parsed.mcpServers)
-  } catch {
-    return lines
-  }
+  if (staleLocks > 0) lines.push(`  - ${staleLocks} stale presence lock(s) — swept automatically by the deferred maintenance pass`)
+  const parsed = readJsonCached<{ mcpServers?: Record<string, unknown> } | null>(registryFile, null)
+  const servers = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? Object.entries(parsed.mcpServers) : []
   if (servers.length === 0) return lines
-  lines.push('- MCP registry: ' + servers.length + ' server(s) forked by EVERY agy spawn (' + registryFile + ')')
+  lines.push(`- MCP registry: ${servers.length} server(s) forked by EVERY agy spawn (${registryFile})`)
   let unpinned = 0
   for (const [name, entry] of servers) {
     const rec = (entry ?? {}) as { command?: unknown; args?: unknown }
-    const argv = [typeof rec.command === 'string' ? rec.command : '', ...(Array.isArray(rec.args) ? rec.args.map((a) => String(a)) : [])]
-    const cmdline = argv.join(' ')
-    const latest = cmdline.includes("@latest")
-    const npx = /(^|[\\/\s])npx(\.cmd)?(\s|$)/i.test(cmdline)
+    const cmdline = [typeof rec.command === 'string' ? rec.command : '', ...(Array.isArray(rec.args) ? rec.args.map(String) : [])].join(' ')
+    const latest = cmdline.includes('@latest')
     if (latest) unpinned++
-    lines.push('  - ' + name + (latest ? ' — @latest re-resolves on every spawn (~1.4 s), pin a version' : npx ? ' — npx (first run may fetch)' : ''))
+    lines.push(`  - ${name}${latest ? ' — @latest re-resolves on every spawn (~1.4 s), pin a version' : NPX_RE.test(cmdline) ? ' — npx (first run may fetch)' : ''}`)
   }
-  if (unpinned > 0) {
-    lines.push('  - ' + unpinned + ' unpinned server(s): each boot probe pays the registry lookup again. Pin versions in ' + registryFile + '.')
-  }
+  if (unpinned > 0) lines.push(`  - ${unpinned} unpinned server(s): each boot probe pays the registry lookup again. Pin versions in ${registryFile}.`)
   return lines
 }

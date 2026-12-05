@@ -1,82 +1,47 @@
-// /agy ecosystem commands: plugins, mcp, agents, skills, and sync-ecosystem.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
 import { resolveSessionWorkspace } from './slash-context.ts'
 
-function formatSourceTag(source: string, pluginName?: string): string {
-  return pluginName ? `${source}:${pluginName}` : source
-}
+const srcTag = (source: string, plugin?: string): string => (plugin ? `${source}:${plugin}` : source)
 
 export function handleEcosystem(deps: CommandDeps, ctx: CommandContext): CommandResult {
   const eco = deps.ecosystem?.()
-  if (!eco) {
-    return err('Ecosystem service is not initialized in this host.')
-  }
-  const { sub, parts, raw } = ctx
-  const action = (parts[1] ?? '').toLowerCase()
-  const workspaceRoot = resolveSessionWorkspace(deps, ctx)
-
+  if (!eco) return err('Ecosystem service is not initialized in this host.')
+  const { sub, parts, raw } = ctx, action = (parts[1] ?? '').toLowerCase(), ws = resolveSessionWorkspace(deps, ctx)
   if (sub === 'sync-ecosystem' || sub === 'sync') {
-    const report = eco.syncAll({ force: true })
-    const lines = [
-      '**Antigravity Ecosystem Sync**',
-      `- Primary home: \`${report.primaryHome}\``,
-      `- Synced pool accounts: ${report.syncedAccounts.length}${report.syncedAccounts.length > 0 ? ` (${report.syncedAccounts.join(', ')})` : ''}`,
-      `- Skipped accounts: ${report.skippedAccounts.length}`,
-      `- Files copied/updated: ${report.copiedFiles}, removed: ${report.removedFiles}`,
-    ]
-    if (report.errors.length > 0) {
-      lines.push(`- Errors (${report.errors.length}): ${report.errors.map((e) => `${e.accountId}: ${e.error}`).join('; ')}`)
-    }
-    return ok(lines.join('\n'))
+    const r = eco.syncAll({ force: true })
+    return ok([
+      '**Antigravity Ecosystem Sync**', `- Primary home: \`${r.primaryHome}\``,
+      `- Synced pool accounts: ${r.syncedAccounts.length}${r.syncedAccounts.length ? ` (${r.syncedAccounts.join(', ')})` : ''}`,
+      `- Skipped accounts: ${r.skippedAccounts.length}`, `- Files copied/updated: ${r.copiedFiles}, removed: ${r.removedFiles}`,
+      ...(r.errors.length ? [`- Errors (${r.errors.length}): ${r.errors.map((e) => `${e.accountId}: ${e.error}`).join('; ')}`] : []),
+    ].join('\n'))
   }
-
-  const snap = eco.inspect(workspaceRoot)
-
+  const snap = eco.inspect(ws)
   if (sub === 'plugins') {
     if (action === 'enable' || action === 'disable') {
       const id = (parts[2] ?? '').trim()
       if (!id) return err(`Usage: /agy plugins ${action} <plugin-id>`)
-      const updated = eco.setPluginEnabled(id, action === 'enable', workspaceRoot)
-      const target = updated.plugins.find((p) => p.id === id)
-      return ok(`Plugin **${target?.name ?? id}** (\`${id}\`) ${action === 'enable' ? 'enabled' : 'disabled'}.`)
+      const t = eco.setPluginEnabled(id, action === 'enable', ws).plugins.find((p) => p.id === id)
+      return ok(`Plugin **${t?.name ?? id}** (\`${id}\`) ${action === 'enable' ? 'enabled' : 'disabled'}.`)
     }
-    if (action !== '' && action !== 'list') {
-      return err('Usage: /agy plugins [list|enable <id>|disable <id>]')
-    }
-    if (snap.plugins.length === 0) {
-      return ok('No Antigravity plugins installed (checked `~/.gemini/config/plugins` and `.agents/plugins`).')
-    }
-    const lines = snap.plugins.map((p) =>
-      `- ${p.enabled ? '🟢' : '⚪'} **${p.name}** (\`${p.id}\`, ${p.source}${p.version ? `, v${p.version}` : ''})`
-      + ` — skills: ${p.skillCount}, rules: ${p.ruleCount}${p.hasMcp ? ', MCP' : ''}${p.hasHooks ? ', hooks' : ''}`
-      + (p.description ? ` — ${p.description}` : ''),
-    )
-    return ok(['**Antigravity Plugins** (' + snap.plugins.length + ')', ...lines].join('\n'))
+    if (action && action !== 'list') return err('Usage: /agy plugins [list|enable <id>|disable <id>]')
+    if (!snap.plugins.length) return ok('No Antigravity plugins installed (checked `~/.gemini/config/plugins` and `.agents/plugins`).')
+    return ok([`**Antigravity Plugins** (${snap.plugins.length})`, ...snap.plugins.map((p) => `- ${p.enabled ? '🟢' : '⚪'} **${p.name}** (\`${p.id}\`, ${p.source}${p.version ? `, v${p.version}` : ''}) — skills: ${p.skillCount}, rules: ${p.ruleCount}${p.hasMcp ? ', MCP' : ''}${p.hasHooks ? ', hooks' : ''}${p.description ? ` — ${p.description}` : ''}`)].join('\n'))
   }
-
   if (sub === 'mcp') {
-    if (snap.mcpServers.length === 0) {
-      return ok('No external Antigravity MCP servers configured (excluding internal `dsh-tools`).')
-    }
-    const lines = snap.mcpServers.map((s) =>
-      `- ${s.disabled ? '⚪ disabled' : '🟢 active'} **${s.name}** (${s.transport}, ${formatSourceTag(s.source, s.pluginName)}) → \`${s.target}\``,
-    )
-    return ok(['**Antigravity MCP Servers** (' + snap.mcpServers.length + ')', ...lines].join('\n'))
+    if (!snap.mcpServers.length) return ok('No external Antigravity MCP servers configured (excluding internal `dsh-tools`).')
+    return ok([`**Antigravity MCP Servers** (${snap.mcpServers.length})`, ...snap.mcpServers.map((s) => `- ${s.disabled ? '⚪ disabled' : '🟢 active'} **${s.name}** (${s.transport}, ${srcTag(s.source, s.pluginName)}) → \`${s.target}\``)].join('\n'))
   }
-
   if (sub === 'skills') {
-    const lines: string[] = [
+    const lines = [
       `**Antigravity Skills (${snap.skills.length}) & Rules (${snap.rules.length})**`,
-      ...snap.skills.map((s) => `- Skill **${s.name}** (${formatSourceTag(s.source, s.pluginName)})${s.description ? `: ${s.description}` : ''}`),
-      ...snap.rules.map((r) => `- Rule **${r.name}** (${formatSourceTag(r.source, r.pluginName)}, ${r.bytes} B) — \`${r.path}\``),
+      ...snap.skills.map((s) => `- Skill **${s.name}** (${srcTag(s.source, s.pluginName)})${s.description ? `: ${s.description}` : ''}`),
+      ...snap.rules.map((r) => `- Rule **${r.name}** (${srcTag(r.source, r.pluginName)}, ${r.bytes} B) — \`${r.path}\``),
     ]
-    if (snap.skills.length === 0 && snap.rules.length === 0) {
-      lines.push('- *(none discovered)*')
-    }
+    if (!snap.skills.length && !snap.rules.length) lines.push('- *(none discovered)*')
     return ok(lines.join('\n'))
   }
-
   if (sub === 'agents') {
     if (action === 'use') {
       const target = (raw ?? '').trim().replace(/^(?:\/agy\s+)?agents\s+use\s*/i, '').trim() || (parts[2] ?? '').trim()
@@ -84,29 +49,11 @@ export function handleEcosystem(deps: CommandDeps, ctx: CommandContext): Command
       deps.setOverride('agent', target)
       return ok(`Custom agent set to **${target}** — effective next turn.`)
     }
-    if (action === 'off' || action === 'clear' || action === 'default') {
-      deps.setOverride('agent', '')
-      return ok('Custom agent cleared (back to default agy agent) — effective next turn.')
-    }
-    if (action !== '' && action !== 'list') {
-      return err('Usage: /agy agents [list|use <name>|off]')
-    }
-    const current = deps.cfg().agent.trim()
-    if (snap.agents.length === 0) {
-      return ok(
-        `No custom Markdown agents discovered. Active override: **${current || '(default)'}**.\n`
-        + 'Use `/agy agents use <name>` or `/agy agents off` to manage `--agent`.',
-      )
-    }
-    const lines = snap.agents.map((a) =>
-      `- ${current === a.name ? '⭐ ' : ''}**${a.name}** (${a.source})${a.description ? `: ${a.description}` : ''}`,
-    )
-    return ok([
-      `**Antigravity Custom Agents** (${snap.agents.length}, active: **${current || '(default)'}**)`,
-      ...lines,
-      'Use `/agy agents use <name>` to activate or `/agy agents off` to clear.',
-    ].join('\n'))
+    if (action === 'off' || action === 'clear' || action === 'default') { deps.setOverride('agent', ''); return ok('Custom agent cleared (back to default agy agent) — effective next turn.') }
+    if (action && action !== 'list') return err('Usage: /agy agents [list|use <name>|off]')
+    const cur = deps.cfg().agent.trim()
+    if (!snap.agents.length) return ok(`No custom Markdown agents discovered. Active override: **${cur || '(default)'}**.\nUse \`/agy agents use <name>\` or \`/agy agents off\` to manage \`--agent\`.`) 
+    return ok([`**Antigravity Custom Agents** (${snap.agents.length}, active: **${cur || '(default)'}**)`, ...snap.agents.map((a) => `- ${cur === a.name ? '⭐ ' : ''}**${a.name}** (${a.source})${a.description ? `: ${a.description}` : ''}`), 'Use `/agy agents use <name>` to activate or `/agy agents off` to clear.'].join('\n'))
   }
-
   return err(`Unknown ecosystem command \`${sub}\`.`)
 }

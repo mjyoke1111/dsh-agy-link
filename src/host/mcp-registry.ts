@@ -1,319 +1,131 @@
-// Registry-side wiring for the schema doctor (`mcp-sanitize.ts` + the built
-// `dist/mcp-sanitize.mjs` proxy).
-//
-// `agy` declares the MCP servers it opens itself to Google verbatim, so a single
-// tool whose schema says `"type":"array"` without `items` fails the WHOLE turn
-// (`400 INVALID_ARGUMENT … properties[vertices].items: missing field`). Wrapping
-// those entries, unwrapping them again, and dropping agy's cached descriptors
-// are all registry-file concerns — kept here so `mcp-bridge.ts` stays the
-// transport/bridge file it was.
-import { chmodSync, existsSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
+// Registry-side wiring for the MCP schema doctor and agy mcp_config.json lifecycle.
+import { chmodSync, rmSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
-import { SANITIZE_SHIM_NAME, unwrapForeignServers, wrapForeignServers } from './mcp-sanitize.ts'
+import { clearFastIoCaches, readTextCached, statSafe } from '../common/fast-io.ts'
 import type { PluginConfig } from '../common/types.ts'
+import { SANITIZE_SHIM_NAME, unwrapForeignServers, wrapForeignServers } from './mcp-sanitize.ts'
 
-/** Registry key stem shared with the bridge (`dsh-tools-<port>`). */
 export const BRIDGE_SERVER_KEY = 'dsh-tools'
+export const isBridgeKey = (key: string): boolean => key === BRIDGE_SERVER_KEY || key.startsWith(BRIDGE_SERVER_KEY + '-')
+export const sanitizeShimPath = (bridgeScript: string): string => join(dirname(bridgeScript), SANITIZE_SHIM_NAME)
+export const mcpServerKey = (port: number): string => BRIDGE_SERVER_KEY + '-' + String(port)
 
-/** True for the bridge's own entries, which must never be wrapped. */
-export function isBridgeKey(key: string): boolean {
-  return key === BRIDGE_SERVER_KEY || key.startsWith(BRIDGE_SERVER_KEY + '-')
+export interface SchemaDoctorOptions { shimScript: string; nodeBin: string; isElectron: boolean; log?: (message: string) => void }
+export interface StandaloneDoctorState { doctorRestores?: Array<() => void> }
+export interface StandaloneDoctorOptions extends SchemaDoctorOptions { enabled: boolean }
+export interface RegistryRestoreInput { file: string; key: string; previous: string | null; writtenBytes: string }
+
+const SEP_RE = /[\\/]/
+const isRec = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+
+function readMcpDoc(file: string): { raw: string; doc: Record<string, unknown>; servers: Record<string, unknown> } | null {
+  const raw = readTextCached(file)
+  if (raw === null) return null
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return isRec(parsed) && isRec(parsed.mcpServers) ? { raw, doc: parsed, servers: parsed.mcpServers } : null
+  } catch { return null }
 }
 
-/** Absolute path of the schema-doctor shim that ships next to the bridge. */
-export function sanitizeShimPath(bridgeScript: string): string {
-  return join(dirname(bridgeScript), SANITIZE_SHIM_NAME)
-}
-
-export interface SchemaDoctorOptions {
-  /** `dist/mcp-sanitize.mjs` */
-  shimScript: string
-  /** Host binary (Electron on desktop, plus ELECTRON_RUN_AS_NODE). */
-  nodeBin: string
-  isElectron: boolean
-  log?: (message: string) => void
-}
-
-/**
- * Wrap every foreign stdio entry in `servers` through the shim. Returns the
- * wrapped names (empty when the shim is not built, which must never break the
- * registry: the servers keep working, just unsanitized).
- */
-export function applySchemaDoctor(
-  servers: Record<string, unknown>,
-  opts: SchemaDoctorOptions,
-): string[] {
-  if (!existsSync(opts.shimScript)) {
+export function applySchemaDoctor(servers: Record<string, unknown>, opts: SchemaDoctorOptions): string[] {
+  if (!statSafe(opts.shimScript)?.isFile()) {
     opts.log?.('[mcp] schema doctor shim missing at ' + opts.shimScript + ' — foreign MCP schemas stay unsanitized')
     return []
   }
   try {
-    const { wrapped, skipped } = wrapForeignServers(servers, {
-      shimScript: opts.shimScript,
-      nodeBin: opts.nodeBin,
-      isElectron: opts.isElectron,
-      skipKey: isBridgeKey,
-    })
-    if (wrapped.length > 0) {
-      opts.log?.('[mcp] schema doctor wraps ' + wrapped.length + ' server(s): ' + wrapped.join(','))
-    }
-    if (skipped.length > 0) {
-      opts.log?.('[mcp] schema doctor left ' + skipped.length + ' server(s) untouched: ' + skipped.join(','))
-    }
+    const { wrapped, skipped } = wrapForeignServers(servers, { shimScript: opts.shimScript, nodeBin: opts.nodeBin, isElectron: opts.isElectron, skipKey: isBridgeKey })
+    if (wrapped.length > 0) opts.log?.(`[mcp] schema doctor wraps ${wrapped.length} server(s): ${wrapped.join(',')}`)
+    if (skipped.length > 0) opts.log?.(`[mcp] schema doctor left ${skipped.length} server(s) untouched: ${skipped.join(',')}`)
     return wrapped
-  } catch (err) {
-    opts.log?.('[mcp] schema doctor skipped: ' + (err instanceof Error ? err.message : String(err)))
-    return []
-  }
+  } catch (err) { opts.log?.('[mcp] schema doctor skipped: ' + (err instanceof Error ? err.message : String(err))); return [] }
 }
 
-/**
- * Drop `agy`'s cached per-tool descriptors for servers we just re-pointed.
- *
- * `agy` writes `<home>/.gemini/antigravity-cli/mcp/<server>/<tool>.json` when it
- * builds a toolbox, and those files carry the BROKEN schema (verified:
- * `game_procedural_mesh.json` still declares `"vertices":{"type":"array"}` with
- * no `items`). Left in place, the 400 survives the fix until agy refreshes them
- * on its own schedule.
- */
 export function invalidateToolStateCaches(configFile: string, servers: readonly string[]): string[] {
   if (servers.length === 0) return []
-  const mcpRoot = resolve(dirname(configFile), '..', 'antigravity-cli', 'mcp')
-  const cleared: string[] = []
+  const mcpRoot = resolve(dirname(configFile), '..', 'antigravity-cli', 'mcp'), cleared: string[] = []
   for (const name of servers) {
-    if (name === '' || name.includes('..') || /[\\/]/.test(name)) continue
+    if (!name || name.includes('..') || SEP_RE.test(name)) continue
     const dir = join(mcpRoot, name)
-    if (!existsSync(dir)) continue
-    try {
-      rmSync(dir, { recursive: true, force: true })
-      cleared.push(name)
-    } catch {
-      /* a live agy may hold the files open on Windows; it refreshes them itself */
-    }
+    if (statSafe(dir)) try { rmSync(dir, { recursive: true, force: true }); cleared.push(name) } catch { /* ignore */ }
   }
   return cleared
 }
 
-/**
- * Undo schema-doctor wrappers once the LAST bridge entry leaves the registry: no
- * live host needs the proxy any more, and a wrapper left behind points `agy` at
- * a shim that a plugin upgrade or removal can delete.
- */
-export function unwrapIfOrphaned(servers: Record<string, unknown>): string[] {
-  for (const key of Object.keys(servers)) {
-    if (isBridgeKey(key)) return []
-  }
-  return unwrapForeignServers(servers)
-}
-/**
- * Where agy keeps its configuration: `GEMINI_CLI_HOME` when the caller sets it
- * (pool accounts get an isolated home), else `$HOME`.
- */
-export function agyConfigHome(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.GEMINI_CLI_HOME
-  if (typeof home === 'string' && home !== '') return home
-  const plain = env.HOME
-  if (typeof plain === 'string' && plain !== '') return plain
-  return homedir()
-}
+export const unwrapIfOrphaned = (servers: Record<string, unknown>): string[] => Object.keys(servers).some(isBridgeKey) ? [] : unwrapForeignServers(servers)
+export const agyConfigHome = (env: NodeJS.ProcessEnv = process.env): string => env.GEMINI_CLI_HOME || env.HOME || homedir()
 
 export function agyMcpConfigPath(override = '', env: NodeJS.ProcessEnv = process.env): string {
-  if (override !== '') return override
+  if (override) return override
   const gch = env.GEMINI_CLI_HOME
-  if (typeof gch === 'string' && gch !== '') {
-    return basename(gch) === '.gemini'
-      ? join(gch, 'config', 'mcp_config.json')
-      : join(gch, '.gemini', 'config', 'mcp_config.json')
-  }
-  const home = typeof env.HOME === 'string' && env.HOME !== '' ? env.HOME : homedir()
-  return join(home, '.gemini', 'config', 'mcp_config.json')
-}
-
-export function mcpServerKey(port: number): string {
-  return BRIDGE_SERVER_KEY + '-' + String(port)
+  if (gch) return basename(gch) === '.gemini' ? join(gch, 'config', 'mcp_config.json') : join(gch, '.gemini', 'config', 'mcp_config.json')
+  return join(env.HOME || homedir(), '.gemini', 'config', 'mcp_config.json')
 }
 
 export function mcpRegistryTargets(
   cfg: Pick<PluginConfig, 'mcpConfigScope' | 'mcpConfigPath' | 'workspaceRoot'>,
-  accountDirs: readonly string[],
-  isolatedHome: (dir: string) => NodeJS.ProcessEnv,
-  cwd: string,
+  accountDirs: readonly string[], isolatedHome: (dir: string) => NodeJS.ProcessEnv, cwd: string,
 ): string[] {
-  // Session-only ACP registration must never touch agy's on-disk registries.
   if (cfg.mcpConfigScope === 'acp') return []
   const targets: string[] = []
   if (cfg.mcpConfigScope === 'global' || cfg.mcpConfigScope === 'both') {
-    targets.push(agyMcpConfigPath(cfg.mcpConfigPath))
-    for (const dir of accountDirs) targets.push(agyMcpConfigPath('', isolatedHome(dir)))
+    targets.push(agyMcpConfigPath(cfg.mcpConfigPath), ...accountDirs.map((d) => agyMcpConfigPath('', isolatedHome(d))))
   }
-  if (cfg.mcpConfigScope === 'workspace' || cfg.mcpConfigScope === 'both') {
-    targets.push(join(cfg.workspaceRoot !== '' ? cfg.workspaceRoot : cwd, '.mcp.json'))
-  }
+  if (cfg.mcpConfigScope === 'workspace' || cfg.mcpConfigScope === 'both') targets.push(join(cfg.workspaceRoot || cwd, '.mcp.json'))
   return Array.from(new Set(targets))
 }
 
-export interface StandaloneDoctorState {
-  doctorRestores?: Array<() => void>
+const makeStandaloneRestore = (file: string): (() => void) => () => {
+  try {
+    const p = readMcpDoc(file)
+    if (p && unwrapIfOrphaned(p.servers).length > 0) writePrivateMcpFile(file, JSON.stringify({ ...p.doc, mcpServers: p.servers }, null, 2) + '\n')
+  } catch { /* best effort */ }
 }
 
-export interface StandaloneDoctorOptions extends SchemaDoctorOptions {
-  enabled: boolean
-}
-
-function makeStandaloneRestore(file: string): () => void {
-  return () => {
-    try {
-      if (!existsSync(file)) return
-      const current = readFileSync(file, 'utf8')
-      const parsed = JSON.parse(current) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
-      const doc = parsed as Record<string, unknown>
-      if (!doc.mcpServers || typeof doc.mcpServers !== 'object' || Array.isArray(doc.mcpServers)) return
-      const servers = doc.mcpServers as Record<string, unknown>
-      if (unwrapIfOrphaned(servers).length === 0) return
-      writePrivateMcpFile(file, JSON.stringify({ ...doc, mcpServers: servers }, null, 2) + '\n')
-    } catch {
-      /* best effort */
-    }
-  }
-}
-
-/**
- * Apply or tear down foreign MCP schema-doctor wrappers independently of `mcpBridge`.
- * When disabled or handed an empty target list, any previous standalone wrappers are
- * unwrapped cleanly via `state.doctorRestores`.
- */
-export function syncStandaloneSchemaDoctor(
-  state: StandaloneDoctorState,
-  targets: readonly string[],
-  opts: StandaloneDoctorOptions,
-): void {
-  if (state.doctorRestores) {
-    for (const undo of state.doctorRestores) undo()
-  }
+export function syncStandaloneSchemaDoctor(state: StandaloneDoctorState, targets: readonly string[], opts: StandaloneDoctorOptions): void {
+  if (state.doctorRestores) for (const undo of state.doctorRestores) undo()
   state.doctorRestores = []
-  if (!opts.enabled) {
-    for (const file of targets) makeStandaloneRestore(file)()
-    return
-  }
-  if (!existsSync(opts.shimScript)) return
+  if (!opts.enabled) { for (const file of targets) makeStandaloneRestore(file)(); return }
+  if (!statSafe(opts.shimScript)?.isFile()) return
   for (const file of targets) {
     try {
-      if (!existsSync(file)) continue
-      const previous = readFileSync(file, 'utf8')
-      const parsed = JSON.parse(previous) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
-      const root = parsed as Record<string, unknown>
-      if (!root.mcpServers || typeof root.mcpServers !== 'object' || Array.isArray(root.mcpServers)) continue
-      const servers = root.mcpServers as Record<string, unknown>
-      const wrapped = applySchemaDoctor(servers, opts)
+      const p = readMcpDoc(file)
+      if (!p) continue
+      const wrapped = applySchemaDoctor(p.servers, opts)
       if (wrapped.length === 0) continue
-      const nextBytes = JSON.stringify({ ...root, mcpServers: servers }, null, 2) + '\n'
-      if (nextBytes !== previous) {
+      const nextBytes = JSON.stringify({ ...p.doc, mcpServers: p.servers }, null, 2) + '\n'
+      if (nextBytes !== p.raw) {
         writePrivateMcpFile(file, nextBytes)
         const cleared = invalidateToolStateCaches(file, wrapped)
-        if (cleared.length > 0) {
-          opts.log?.('[mcp] dropped stale agy tool state for: ' + cleared.join(','))
-        }
+        if (cleared.length > 0) opts.log?.('[mcp] dropped stale agy tool state for: ' + cleared.join(','))
       }
       state.doctorRestores.push(makeStandaloneRestore(file))
-    } catch {
-      /* best effort: leave unreadable/invalid user registries untouched */
-    }
+    } catch { /* best effort */ }
   }
 }
 
-/** Atomic 0600 write: the registry embeds `DSH_MCP_TOKEN`. */
 export function writePrivateMcpFile(file: string, content: string): void {
-  writeFileAtomicSync(file, content, 0o600)
-  try {
-    chmodSync(file, 0o600)
-  } catch {
-    // Windows: mode bits unsupported
-  }
+  writeFileAtomicSync(file, content, 0o600); clearFastIoCaches()
+  try { chmodSync(file, 0o600) } catch { /* Windows */ }
 }
 
-export interface RegistryRestoreInput {
-  file: string
-  /** The registry key this host owns (`dsh-tools-<port>`). */
-  key: string
-  /** Content before our write (null when we created the file). */
-  previous: string | null
-  /** Exactly what we published, to detect a foreign rewrite. */
-  writtenBytes: string
-}
-
-/**
- * Build the undo for one registry write.
- *
- * Restore only what WE wrote: after a crash + manual edit (or another host
- * rewriting the shared file), blindly restoring `previous` clobbers foreign
- * changes. When the current content no longer carries our entry, leave the file
- * alone; when it does, drop our key (and the schema-doctor wrappers, once no
- * bridge entry remains) instead of rolling the whole file back.
- */
-export function makeRegistryRestore(input: RegistryRestoreInput): () => void {
-  const { file, key, previous, writtenBytes } = input
+export function makeRegistryRestore({ file, key, previous, writtenBytes }: RegistryRestoreInput): () => void {
   return () => {
     try {
-      let current: string | null = null
-      try {
-        if (existsSync(file)) current = readFileSync(file, 'utf8')
-      } catch {
-        current = null
-      }
-      if (current === null) return // file vanished: nothing of ours remains
-      if (current !== writtenBytes) {
-        let live: Record<string, unknown> = {}
-        try {
-          const v = JSON.parse(current)
-          if (v && typeof v === 'object') live = v as Record<string, unknown>
-        } catch {
-          return // unparseable: don't touch the file
-        }
-        const liveServers = (live.mcpServers && typeof live.mcpServers === 'object' ? live.mcpServers : {}) as Record<string, unknown>
-        if (!(key in liveServers)) return
-        delete liveServers[key]
-        unwrapIfOrphaned(liveServers)
-        const emptyRegistry = Object.keys(liveServers).length === 0
-        const nothingElse = Object.keys(live).every((k) => k === 'mcpServers')
-        if (emptyRegistry && nothingElse) {
-          // Nothing but empty bookkeeping is left: don't keep a file behind.
-          try {
-            unlinkSync(file)
-          } catch {
-            /* best effort */
-          }
-          return
-        }
-        writePrivateMcpFile(file, JSON.stringify({ ...live, mcpServers: liveServers }, null, 2) + '\n')
+      const current = readTextCached(file)
+      if (current === null) return
+      let doc: Record<string, unknown>
+      try { const v = JSON.parse(current); if (!v || typeof v !== 'object') return; doc = v as Record<string, unknown> } catch { return }
+      const servers = (doc.mcpServers && typeof doc.mcpServers === 'object' ? doc.mcpServers : {}) as Record<string, unknown>
+      if (!(key in servers)) return
+      if (current === writtenBytes && previous !== null) { writePrivateMcpFile(file, previous); return }
+      delete servers[key]; unwrapIfOrphaned(servers)
+      if (Object.keys(servers).length === 0 && (current === writtenBytes || Object.keys(doc).every((k) => k === 'mcpServers'))) {
+        try { unlinkSync(file); clearFastIoCaches() } catch { /* best effort */ }
         return
       }
-      let parsed: Record<string, unknown> = {}
-      try {
-        const v = JSON.parse(current)
-        if (v && typeof v === 'object') parsed = v as Record<string, unknown>
-      } catch {
-        return // unparseable: assume our entry is gone, don't touch the file
-      }
-      const curServers = (parsed.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {}) as Record<string, unknown>
-      if (!(key in curServers)) return
-      if (previous === null) {
-        delete curServers[key]
-        unwrapIfOrphaned(curServers)
-        if (Object.keys(curServers).length === 0) {
-          // We created the file and no other servers remain: remove it.
-          unlinkSync(file)
-        } else {
-          writePrivateMcpFile(file, JSON.stringify({ ...parsed, mcpServers: curServers }, null, 2) + '\n')
-        }
-      } else {
-        writePrivateMcpFile(file, previous)
-      }
-    } catch {
-      /* best effort */
-    }
+      writePrivateMcpFile(file, JSON.stringify({ ...doc, mcpServers: servers }, null, 2) + '\n')
+    } catch { /* best effort */ }
   }
 }
