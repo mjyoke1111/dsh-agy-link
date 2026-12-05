@@ -72,6 +72,7 @@ export const EXPECTED_ROUTES: ReadonlyArray<readonly [kind: string, path: string
   ['exact', '/plugins/agy-link/conversations/list'],
   ['exact', '/plugins/agy-link/conversations/clean'],
   ['exact', '/plugins/agy-link/conversations/compact'],
+  ['exact', '/plugins/agy-link/swarm'],
   ['prefix', '/plugins/agy-link/assets'],
 ]
 
