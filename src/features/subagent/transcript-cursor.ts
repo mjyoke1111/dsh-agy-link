@@ -1,63 +1,33 @@
-// Incremental UTF-8 line reader for live JSONL transcript files.
-import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
+import { readTailDelta, statSafe } from '../../common/fast-io.ts'
 
-export interface TranscriptCursor {
-  /** Bytes of `transcript.jsonl` already consumed. */
-  offset: number
-  /** Incremental UTF-8 decoder so split multi-byte characters never corrupt. */
-  decoder: StringDecoder
-  /** Trailing partial line from the last read (the file ends without a newline). */
-  rest: string
-}
+export interface TranscriptCursor { offset: number; decoder: StringDecoder; rest: string; lastOffset?: number; mtimeMs?: number; size?: number }
 
-export function createTranscriptCursor(offset = 0): TranscriptCursor {
-  return { offset, decoder: new StringDecoder('utf8'), rest: '' }
-}
+export const createTranscriptCursor = (offset = 0): TranscriptCursor => ({ offset, decoder: new StringDecoder('utf8'), rest: '' })
 
 export function fileSizeOrZero(logPath: string): number {
-  try {
-    const st = statSync(logPath)
-    return st.isFile() ? st.size : 0
-  } catch {
-    return 0
-  }
+  const st = statSafe(logPath)
+  return st?.isFile() ? st.size : 0
 }
 
 export function readTranscriptDelta(logPath: string, cursor: TranscriptCursor): string[] {
-  let size: number
-  try {
-    const st = statSync(logPath)
-    if (!st.isFile()) return []
-    size = st.size
-  } catch {
-    return []
+  const st = statSafe(logPath)
+  if (!st?.isFile() || (cursor.offset === cursor.lastOffset && st.size === cursor.size && st.mtimeMs === cursor.mtimeMs)) return []
+  if (st.size < cursor.offset) cursor.offset = 0
+  if (st.size === cursor.offset) { cursor.lastOffset = cursor.offset; cursor.mtimeMs = st.mtimeMs; cursor.size = st.size; return [] }
+  const from = cursor.offset
+  const delta = readTailDelta(logPath, from)
+  if (!delta) return []
+  cursor.mtimeMs = delta.mtimeMs; cursor.size = delta.size
+  const lastNl = delta.text.lastIndexOf('\n')
+  if (lastNl < 0) { cursor.lastOffset = cursor.offset; return [] }
+  const complete = delta.text.slice(0, lastNl + 1)
+  cursor.offset = (delta.size < from ? 0 : from) + Buffer.byteLength(complete, 'utf8')
+  cursor.lastOffset = cursor.offset
+  const lines: string[] = []
+  for (let start = 0, nl = complete.indexOf('\n'); nl >= 0; start = nl + 1, nl = complete.indexOf('\n', start)) {
+    const line = complete.slice(start, nl).trim()
+    if (line !== '') lines.push(line)
   }
-  if (size < cursor.offset) {
-    cursor.offset = 0
-    cursor.decoder = new StringDecoder('utf8')
-    cursor.rest = ''
-  }
-  if (size === cursor.offset) return []
-
-  const length = size - cursor.offset
-  const buffer = Buffer.allocUnsafe(length)
-  let bytesRead = 0
-  try {
-    const fd = openSync(logPath, 'r')
-    try {
-      bytesRead = readSync(fd, buffer, 0, length, cursor.offset)
-    } finally {
-      closeSync(fd)
-    }
-  } catch {
-    return []
-  }
-  if (bytesRead <= 0) return []
-  cursor.offset += bytesRead
-
-  const chunk = cursor.rest + cursor.decoder.write(buffer.subarray(0, bytesRead))
-  const parts = chunk.split('\n')
-  cursor.rest = parts.pop() ?? ''
-  return parts.filter((line) => line.trim() !== '')
+  return lines
 }

@@ -1,369 +1,180 @@
-// Subagent Activity Tracker: monitors background subagents and task transcripts
-// in agy's brain directory, streaming real-time progress events into DSH's
-// reasoning channel so the user sees 1:1 what agy and its workers are doing.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import {
-  extractQuotaErrorModel,
-  isTransientBurstRateLimit,
-  looksLikeHardRateLimit,
-  looksLikeTosViolation,
-  parseResetDurationMs,
-  type AgyEvent,
-} from '../../common/types.ts'
+import { readJsonCached, statSafe } from '../../common/fast-io.ts'
+import { extractQuotaErrorModel, isTransientBurstRateLimit, looksLikeHardRateLimit, looksLikeTosViolation, parseResetDurationMs, type AgyEvent } from '../../common/types.ts'
 import { findBrainDir } from '../../runtime/agy/db/paths.ts'
-import { TaskActivityTracker } from './task-activity.ts'
-import { ParentQuotaMonitor, type SubagentQuotaExhaustedInfo } from './parent-quota.ts'
 import { attachSubagentTracker, detachSubagentTracker, SUBAGENT_LIVE_WINDOW_MS, type SubagentSnapshot, type SubagentSnapshotItem } from './live.ts'
+import { ParentQuotaMonitor, type SubagentQuotaExhaustedInfo } from './parent-quota.ts'
+import { TaskActivityTracker } from './task-activity.ts'
 import { createTranscriptCursor, fileSizeOrZero, readTranscriptDelta, type TranscriptCursor } from './transcript-cursor.ts'
 
 export type { SubagentQuotaExhaustedInfo }
-
 export interface SubagentTrackerOptions {
-  conversationId?: string
-  /** DSH session id, so the header badge can scope this tracker's subagents. */
-  sessionKey?: string
-  accountHome?: string
-  /**
-   * True when attaching to a resumed multi-turn conversation: pre-existing
-   * subagent transcripts are baselined at current EOF so previous turns'
-   * subagent history is never replayed.
-   */
-  resumed?: boolean
-  onEvent: (event: AgyEvent) => void
-  onQuotaExhausted?: (info: SubagentQuotaExhaustedInfo) => void
-  noteActivity?: () => void
-  pollIntervalMs?: number
-  /** Reports failures that are not ordinary file churn (a half-written row, a file being rotated). */
-  log?: (message: string) => void
+  conversationId?: string; sessionKey?: string; accountHome?: string; resumed?: boolean
+  onEvent: (event: AgyEvent) => void; onQuotaExhausted?: (info: SubagentQuotaExhaustedInfo) => void
+  noteActivity?: () => void; pollIntervalMs?: number; log?: (message: string) => void
+}
+interface TrackedSubagent {
+  conversationId: string; role: string; typeName: string; brainDir: string; state?: string
+  terminal: boolean; cursor: TranscriptCursor; lines: number; startedAt: number; lastAt: number; lastAction: string
 }
 
-/**
- * Swallow the failures a live transcript produces by design — a row still being
- * written, a file replaced under us — and surface anything else, so a plain code
- * bug cannot hide behind an empty `catch`.
- */
-function noteFailure(log: ((message: string) => void) | undefined, what: string, err: unknown): void {
-  if (err instanceof SyntaxError) return
-  const code = (err as { code?: unknown } | null)?.code
-  if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM' || code === 'EBUSY') return
+const PARENT_SUB_ERR_RE = /The subagent\b[\s\S]*?\bencountered an error/i
+const CMD_EXIT_RE = /Command exited with code\b/i
+const SUB_QUOTA_RE = /image failed to generate|failed to generate content|cloudcode-pa\.googleapis\.com|RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|Individual quota reached|agent executor error/i
+const TERMINAL_STATUS_RE = /^(ERROR|FAILED|CANCELED|CANCELLED)$/i
+const ERR_FAILED_RE = /^(ERROR|FAILED)$/i
+const ROLE_RE = /The subagent\s+(.+?)\s+(?:\([^)]+\)\s+)?(?:with id|encountered an error)/i
+const HEADING_RE = /^#+\s*/
+const IGNORED_ERR_CODES = new Set(['ENOENT', 'EACCES', 'EPERM', 'EBUSY'])
+const isActiveState = (s: string | undefined) => !s || s === 'SUBAGENT_STATE_ALIVE'
+
+function noteFailure(log: ((m: string) => void) | undefined, what: string, err: unknown): void {
+  if (err instanceof SyntaxError || IGNORED_ERR_CODES.has(String((err as { code?: unknown } | null)?.code))) return
   log?.(`subagent tracker: ${what} — ${String(err)}`)
 }
 
 export function extractAuthoritativeSubagentQuotaError(text: string, fromParentSystemMessage: boolean): boolean {
-  if (!text) return false
-  if (!looksLikeHardRateLimit(text) || isTransientBurstRateLimit(text) || looksLikeTosViolation(text)) {
-    return false
-  }
-  if (fromParentSystemMessage) {
-    return /The subagent\b[\s\S]*?\bencountered an error/i.test(text)
-  }
-  if (/Command exited with code\b/i.test(text)) return false
-  return /image failed to generate|failed to generate content|cloudcode-pa\.googleapis\.com|RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|Individual quota reached|agent executor error/i.test(
-    text,
-  )
-}
-
-interface TrackedSubagent {
-  conversationId: string
-  role: string
-  typeName: string
-  brainDir: string
-  /** Last observed descriptor state (e.g. SUBAGENT_STATE_ALIVE / KILLED). */
-  state?: string
-  /** True once descriptor reached a non-active state (stop polling transcript). */
-  terminal: boolean
-  cursor: TranscriptCursor
-  /** Lines consumed so far — the fallback step index when a row carries none. */
-  lines: number
-  startedAt: number; lastAt: number; lastAction: string
-}
-
-function isActiveSubagentState(state: string | undefined): boolean {
-  return state === undefined || state === '' || state === 'SUBAGENT_STATE_ALIVE'
-}
-
-function isTerminalTranscriptStatus(status: unknown): status is string {
-  return typeof status === 'string' && /^(ERROR|FAILED|CANCELED|CANCELLED)$/i.test(status.trim())
-}
-
-function stripQuotes(s: string): string {
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-    return s.slice(1, -1)
-  }
-  return s
+  if (!text || !looksLikeHardRateLimit(text) || isTransientBurstRateLimit(text) || looksLikeTosViolation(text)) return false
+  return fromParentSystemMessage ? PARENT_SUB_ERR_RE.test(text) : (!CMD_EXIT_RE.test(text) && SUB_QUOTA_RE.test(text))
 }
 
 function parseJsonObj(v: unknown): Record<string, unknown> {
   if (!v) return {}
   if (typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>
-  if (typeof v === 'string') {
-    try {
-      const p = JSON.parse(v)
-      if (p && typeof p === 'object' && !Array.isArray(p)) return p as Record<string, unknown>
-    } catch {
-      // ignore
-    }
-  }
+  if (typeof v === 'string') { try { const p = JSON.parse(v); if (p && typeof p === 'object' && !Array.isArray(p)) return p as Record<string, unknown> } catch { /* ignore */ } }
   return {}
 }
 
 function stringArg(obj: Record<string, unknown>, ...keys: string[]): string {
   for (const k of keys) {
     const v = obj[k]
-    if (typeof v === 'string' && v !== '') return stripQuotes(v)
+    if (typeof v === 'string' && v !== '') return (v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")) ? v.slice(1, -1) : v
   }
   return ''
 }
 
+const fileLabel = (p: string) => (p ? basename(p.replace(/\\/g, '/')) : '') || p || 'file'
+const TOOL_FORMATTERS: Record<string, (a: Record<string, unknown>) => string> = {
+  view_file: (a) => `Reading file: ${fileLabel(stringArg(a, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath', 'targetFile'))}`,
+  read_file: (a) => `Reading file: ${fileLabel(stringArg(a, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath', 'targetFile'))}`,
+  edit_file: (a) => `Editing/creating file: ${fileLabel(stringArg(a, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath'))}`,
+  replace_file_content: (a) => `Editing/creating file: ${fileLabel(stringArg(a, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath'))}`,
+  write_file: (a) => `Editing/creating file: ${fileLabel(stringArg(a, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath'))}`,
+  create_file: (a) => `Editing/creating file: ${fileLabel(stringArg(a, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath'))}`,
+  search_web: (a) => `Searching web: "${stringArg(a, 'query', 'Query', 'q').slice(0, 80)}"`,
+  web_search: (a) => `Searching web: "${stringArg(a, 'query', 'Query', 'q').slice(0, 80)}"`,
+  grep_search: (a) => `Searching code: "${stringArg(a, 'pattern', 'Pattern', 'query', 'Query', 'filename', 'Target').slice(0, 60)}"`,
+  find_by_name: (a) => `Searching code: "${stringArg(a, 'pattern', 'Pattern', 'query', 'Query', 'filename', 'Target').slice(0, 60)}"`,
+  list_dir: (a) => `Listing directory: ${stringArg(a, 'Path', 'path', 'Directory', 'dir') || '.'}`,
+  ls: (a) => `Listing directory: ${stringArg(a, 'Path', 'path', 'Directory', 'dir') || '.'}`,
+  run_command: (a) => `Running command: ${stringArg(a, 'toolSummary', 'description', 'Description') || stringArg(a, 'CommandLine', 'command_line', 'command', 'cmd').slice(0, 70)}`,
+  bash: (a) => `Running command: ${stringArg(a, 'toolSummary', 'description', 'Description') || stringArg(a, 'CommandLine', 'command_line', 'command', 'cmd').slice(0, 70)}`,
+  execute_command: (a) => `Running command: ${stringArg(a, 'toolSummary', 'description', 'Description') || stringArg(a, 'CommandLine', 'command_line', 'command', 'cmd').slice(0, 70)}`,
+  generate_image: (a) => `Generating reference image: ${stringArg(a, 'prompt', 'Prompt', 'image_name').slice(0, 60)}`,
+  send_message: () => 'Phase complete, reporting back to main agent',
+  invoke_subagent: (a) => `Spawning subagent: ${stringArg(a, 'Role', 'role', 'TypeName', 'typeName') || 'subagent'}`,
+  manage_subagents: (a) => `Managing subagent state (${stringArg(a, 'Action', 'action') || 'status'})`,
+  schedule: () => 'Scheduling background task',
+}
+
 export function formatSubagentAction(role: string, tool: string, rawArgs: unknown): string {
-  const args = parseJsonObj(rawArgs)
-  const prefix = `[Subagent · ${role}]`
-  switch (tool) {
-    case 'view_file':
-    case 'read_file': {
-      const p = stringArg(args, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath', 'targetFile')
-      const name = p ? basename(p.replace(/\\/g, '/')) : ''
-      return `${prefix} Reading file: ${name || p || 'file'}`
-    }
-    case 'edit_file':
-    case 'replace_file_content':
-    case 'write_file':
-    case 'create_file': {
-      const p = stringArg(args, 'Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath')
-      const name = p ? basename(p.replace(/\\/g, '/')) : ''
-      return `${prefix} Editing/creating file: ${name || p || 'file'}`
-    }
-    case 'search_web':
-    case 'web_search': {
-      const q = stringArg(args, 'query', 'Query', 'q')
-      return `${prefix} Searching web: "${q.slice(0, 80)}"`
-    }
-    case 'grep_search':
-    case 'find_by_name': {
-      const q = stringArg(args, 'pattern', 'Pattern', 'query', 'Query', 'filename', 'Target')
-      return `${prefix} Searching code: "${q.slice(0, 60)}"`
-    }
-    case 'list_dir':
-    case 'ls': {
-      const p = stringArg(args, 'Path', 'path', 'Directory', 'dir')
-      return `${prefix} Listing directory: ${p || '.'}`
-    }
-    case 'run_command':
-    case 'bash':
-    case 'execute_command': {
-      const summary = stringArg(args, 'toolSummary', 'description', 'Description')
-      const cmd = stringArg(args, 'CommandLine', 'command_line', 'command', 'cmd')
-      return `${prefix} Running command: ${summary || cmd.slice(0, 70)}`
-    }
-    case 'generate_image': {
-      const p = stringArg(args, 'prompt', 'Prompt', 'image_name')
-      return `${prefix} Generating reference image: ${p.slice(0, 60)}`
-    }
-    case 'send_message': {
-      return `${prefix} Phase complete, reporting back to main agent`
-    }
-    case 'invoke_subagent': {
-      const r = stringArg(args, 'Role', 'role', 'TypeName', 'typeName')
-      return `${prefix} Spawning subagent: ${r || 'subagent'}`
-    }
-    case 'manage_subagents': {
-      const a = stringArg(args, 'Action', 'action')
-      return `${prefix} Managing subagent state (${a || 'status'})`
-    }
-    case 'schedule': {
-      return `${prefix} Scheduling background task`
-    }
-    default: {
-      return `${prefix} Running tool: ${tool}`
-    }
-  }
+  const fn = TOOL_FORMATTERS[tool]
+  return `[Subagent · ${role}] ${fn ? fn(parseJsonObj(rawArgs)) : `Running tool: ${tool}`}`
 }
 
 export class SubagentTracker {
-  private conversationId: string
-  private readonly accountHome: string | undefined
-  private brainDir: string | null = null
-  private readonly trackedSubagents = new Map<string, TrackedSubagent>()
-  private readonly seenStepKeys = new Set<string>()
-  private readonly taskActivity: TaskActivityTracker
-  private readonly parentQuota = new ParentQuotaMonitor()
-  private timer: NodeJS.Timeout | null = null
-  private active = false
-  private polling = false
-  private readonly pollIntervalMs: number
-  private parentCursor: TranscriptCursor = createTranscriptCursor()
-  private sessionKey: string
-  setSessionKey(key: string): void { this.sessionKey = key }
-  private parentLines = 0
+  private conversationId: string; private readonly accountHome: string | undefined; private brainDir: string | null = null
+  private readonly trackedSubagents = new Map<string, TrackedSubagent>(); private readonly seenStepKeys = new Set<string>()
+  private readonly descStats = new Map<string, string>(); private readonly taskActivity: TaskActivityTracker
+  private readonly parentQuota = new ParentQuotaMonitor(); private timer: NodeJS.Timeout | null = null
+  private active = false; private polling = false; private baselined = false
+  private readonly pollIntervalMs: number; private parentCursor: TranscriptCursor = createTranscriptCursor()
+  private sessionKey: string; private parentLines = 0
 
   constructor(private readonly opts: SubagentTrackerOptions) {
-    this.conversationId = opts.conversationId ?? ''
-    this.accountHome = opts.accountHome
-    this.sessionKey = opts.sessionKey ?? ''
-    this.pollIntervalMs = opts.pollIntervalMs ?? 500
+    this.conversationId = opts.conversationId ?? ''; this.accountHome = opts.accountHome
+    this.sessionKey = opts.sessionKey ?? ''; this.pollIntervalMs = opts.pollIntervalMs ?? 500
     this.taskActivity = new TaskActivityTracker(opts.log)
   }
 
-  /** Follow the conversation agy reported in its stream-json init/result envelope. */
-  setConversationId(cid: string): void {
-    if (cid === '' || cid === this.conversationId) return
-    this.conversationId = cid
-    this.brainDir = null
-    this.baselined = false
-    this.parentCursor = createTranscriptCursor()
-    this.parentLines = 0
-    this.taskActivity.reset()
-    this.parentQuota.reset()
-    if (this.active) {
-      if (this.opts.resumed === true) {
-        this.baselined = true
-        this.baselineExisting()
-      }
-      this.poll()
-    }
-  }
+  setSessionKey(key: string): void { this.sessionKey = key }
+  flush(): void { this.poll(true) }
+  activeBackgroundTasks(now = Date.now()) { return this.taskActivity.activeTasks(now, SUBAGENT_LIVE_WINDOW_MS) }
 
-  private baselined = false
+  setConversationId(cid: string): void {
+    if (!cid || cid === this.conversationId) return
+    this.conversationId = cid; this.brainDir = null; this.baselined = false; this.parentCursor = createTranscriptCursor()
+    this.parentLines = 0; this.descStats.clear(); this.taskActivity.reset(); this.parentQuota.reset()
+    if (this.active) { if (this.opts.resumed === true) { this.baselined = true; this.baselineExisting() } this.poll() }
+  }
 
   start(): void {
     if (this.active) return
-    this.active = true
-    attachSubagentTracker(this.sessionKey, this)
-    if (this.opts.resumed === true && !this.baselined && this.conversationId !== '') {
-      this.baselined = true
-      this.baselineExisting()
-    }
+    this.active = true; attachSubagentTracker(this.sessionKey, this)
+    if (this.opts.resumed === true && !this.baselined && this.conversationId) { this.baselined = true; this.baselineExisting() }
     this.poll()
-    this.timer = setInterval(() => this.poll(), this.pollIntervalMs)
-    this.timer.unref?.()
+    this.timer = setInterval(() => this.poll(), this.pollIntervalMs); this.timer.unref?.()
   }
 
   private baselineExisting(): void {
     try {
-      if (!this.brainDir) {
-        this.brainDir = findBrainDir(this.conversationId, this.accountHome)
-      }
+      this.brainDir ??= findBrainDir(this.conversationId, this.accountHome)
       if (!this.brainDir) return
-      const parentLog = join(this.brainDir, '.system_generated', 'logs', 'transcript.jsonl')
-      this.parentCursor = createTranscriptCursor(fileSizeOrZero(parentLog))
-      this.taskActivity.baseline(this.brainDir)
-      this.parentQuota.baseline(this.brainDir)
+      this.parentCursor = createTranscriptCursor(fileSizeOrZero(join(this.brainDir, '.system_generated', 'logs', 'transcript.jsonl')))
+      this.taskActivity.baseline(this.brainDir); this.parentQuota.baseline(this.brainDir)
       this.scanSubagentsForConv(this.conversationId, true)
-      for (const cid of Array.from(this.trackedSubagents.keys())) {
-        this.scanSubagentsForConv(cid, true)
-      }
-    } catch (err) {
-      noteFailure(this.opts.log, 'baseline', err)
-    }
+      for (const cid of Array.from(this.trackedSubagents.keys())) this.scanSubagentsForConv(cid, true)
+    } catch (err) { noteFailure(this.opts.log, 'baseline', err) }
   }
 
   stop(): void {
-    try {
-      if (this.active && !this.polling && this.conversationId !== '') {
-        this.poll()
-      }
-    } finally {
-      this.active = false
-      const stoppedAt = Date.now()
-      // agy keeps a finished descriptor at ALIVE, so only the round ending proves it stopped.
+    try { if (this.active && !this.polling && this.conversationId) this.poll() }
+    finally {
+      this.active = false; const stoppedAt = Date.now()
       for (const s of this.trackedSubagents.values()) if (!s.terminal) { s.terminal = true; s.lastAt = stoppedAt; s.lastAction = 'Finished (turn ended)' }
-      this.taskActivity.markAllStopped(stoppedAt)
-      detachSubagentTracker(this.sessionKey, this)
+      this.taskActivity.markAllStopped(stoppedAt); detachSubagentTracker(this.sessionKey, this)
       if (this.timer) { clearInterval(this.timer); this.timer = null }
     }
   }
 
-  /** Perform one final synchronous scan even after `stop()` halted the interval. */
-  flush(): void {
-    this.poll(true)
-  }
-
-  /** Run one scan across parent transcript, known conversations, and subagents. */
   poll(force = false): void {
-    if (this.polling || (!this.active && !force)) return
-    if (!this.conversationId) return
+    if (this.polling || (!this.active && !force) || !this.conversationId) return
     this.polling = true
     try {
-      if (!this.brainDir) {
-        this.brainDir = findBrainDir(this.conversationId, this.accountHome)
-      }
+      this.brainDir ??= findBrainDir(this.conversationId, this.accountHome)
       if (!this.brainDir) return
-
       this.pollParentTranscript()
       this.parentQuota.poll(this.brainDir, (hit) => {
-        const key = `parent-retry-loop-${this.conversationId}`
-        this.emitSubagentEvent(key, '[Main turn] Repeated quota rate limits detected, aborting retries...\n', hit)
+        this.emitSubagentEvent(`parent-retry-loop-${this.conversationId}`, '[Main turn] Repeated quota rate limits detected, aborting retries...\n', hit)
         this.opts.onQuotaExhausted?.(hit)
       })
-      this.taskActivity.poll(this.brainDir, (ev) => {
-        this.emitSubagentEvent(ev.stepKey, ev.text, ev.raw)
-      })
-
-      // Collect directories to inspect for subagents
-      const convsToScan = [this.conversationId, ...Array.from(this.trackedSubagents.keys())]
-      for (const cid of convsToScan) {
-        this.scanSubagentsForConv(cid)
-      }
-
-      // Read incremental logs from all still-active subagents
-      for (const sub of this.trackedSubagents.values()) {
-        if (!sub.terminal) this.pollSubagentTranscript(sub)
-      }
-    } catch (err) {
-      // A poll races a live writer: keep the interval alive, but not silently.
-      noteFailure(this.opts.log, 'poll', err)
-    } finally {
-      this.polling = false
-    }
+      this.taskActivity.poll(this.brainDir, (ev) => this.emitSubagentEvent(ev.stepKey, ev.text, ev.raw))
+      for (const cid of [this.conversationId, ...this.trackedSubagents.keys()]) this.scanSubagentsForConv(cid)
+      for (const sub of this.trackedSubagents.values()) if (!sub.terminal) this.pollSubagentTranscript(sub)
+    } catch (err) { noteFailure(this.opts.log, 'poll', err) }
+    finally { this.polling = false }
   }
 
   private pollParentTranscript(): void {
     if (!this.brainDir) return
-    const logPath = join(this.brainDir, '.system_generated', 'logs', 'transcript.jsonl')
-    for (const line of readTranscriptDelta(logPath, this.parentCursor)) {
-      try {
-        const o = JSON.parse(line) as {
-          step_index?: unknown
-          source?: unknown
-          type?: unknown
-          content?: unknown
-        }
-        this.parentLines += 1
-        if (o.source !== 'SYSTEM' || o.type !== 'SYSTEM_MESSAGE' || typeof o.content !== 'string') continue
-        if (!extractAuthoritativeSubagentQuotaError(o.content, true)) continue
-        const stepIdx = typeof o.step_index === 'number' ? o.step_index : this.parentLines
-        const qKey = `parent-quota-${stepIdx}`
-        if (this.seenStepKeys.has(qKey)) continue
-        const roleMatch = o.content.match(/The subagent\s+(.+?)\s+(?:\([^)]+\)\s+)?(?:with id|encountered an error)/i)
-        const role = roleMatch?.[1]?.trim()
-        const model = extractQuotaErrorModel(o.content)
-        const resetMs = parseResetDurationMs(o.content)
-        const prefix = role ? `[Subagent · ${role}]` : '[Subagent]'
-        this.emitSubagentEvent(qKey, `${prefix} Quota exhausted, preparing to switch accounts...\n`, o)
-        this.opts.onQuotaExhausted?.({
-          source: 'parent-system-message',
-          errorText: o.content,
-          ...(role ? { role } : {}),
-          ...(model ? { model } : {}),
-          ...(resetMs !== undefined ? { resetMs } : {}),
-        })
-      } catch {
-        // skip malformed line
-      }
+    for (const line of readTranscriptDelta(join(this.brainDir, '.system_generated', 'logs', 'transcript.jsonl'), this.parentCursor)) {
+      let o: { step_index?: unknown; source?: unknown; type?: unknown; content?: unknown }
+      try { o = JSON.parse(line) as typeof o } catch { continue }
+      this.parentLines += 1
+      if (o.source !== 'SYSTEM' || o.type !== 'SYSTEM_MESSAGE' || typeof o.content !== 'string' || !extractAuthoritativeSubagentQuotaError(o.content, true)) continue
+      const qKey = `parent-quota-${typeof o.step_index === 'number' ? o.step_index : this.parentLines}`
+      if (this.seenStepKeys.has(qKey)) continue
+      const role = ROLE_RE.exec(o.content)?.[1]?.trim(), model = extractQuotaErrorModel(o.content), resetMs = parseResetDurationMs(o.content)
+      this.emitSubagentEvent(qKey, `${role ? `[Subagent · ${role}]` : '[Subagent]'} Quota exhausted, preparing to switch accounts...\n`, o)
+      this.opts.onQuotaExhausted?.({ source: 'parent-system-message', errorText: o.content, ...(role ? { role } : {}), ...(model ? { model } : {}), ...(resetMs !== undefined ? { resetMs } : {}) })
     }
   }
 
   private emitSubagentEvent(stepKey: string, text: string, raw: unknown): void {
     if (this.seenStepKeys.has(stepKey)) return
     this.seenStepKeys.add(stepKey)
-    this.opts.onEvent({
-      kind: 'step',
-      stepKey,
-      stepKind: 'subagent',
-      text,
-      raw,
-    })
+    this.opts.onEvent({ kind: 'step', stepKey, stepKind: 'subagent', text, raw })
     this.opts.noteActivity?.()
   }
 
@@ -371,172 +182,92 @@ export class SubagentTracker {
     const bDir = cid === this.conversationId ? this.brainDir : findBrainDir(cid, this.accountHome)
     if (!bDir) return
     const subagentsDir = join(bDir, '.system_generated', 'subagents')
-    if (!existsSync(subagentsDir)) return
-
     let files: string[]
-    try {
-      files = readdirSync(subagentsDir)
-    } catch {
-      return
-    }
-
+    try { files = readdirSync(subagentsDir) } catch { return }
     for (const f of files) {
       if (!f.endsWith('.json')) continue
-      const fullPath = join(subagentsDir, f)
-      try {
-        const raw = readFileSync(fullPath, 'utf8')
-        const obj = JSON.parse(raw) as {
-          conversationId?: unknown
-          subagentDescriptor?: { typeName?: unknown; role?: unknown }
-          state?: unknown
+      const fullPath = join(subagentsDir, f), st = statSafe(fullPath)
+      if (!st?.isFile()) continue
+      const sig = `${st.mtimeMs}:${st.size}`
+      if (!baselineOnly && this.descStats.get(fullPath) === sig) continue
+      const obj = readJsonCached<{ conversationId?: unknown; subagentDescriptor?: { typeName?: unknown; role?: unknown }; state?: unknown } | null>(fullPath, null)
+      if (!obj || typeof obj !== 'object') continue
+      this.descStats.set(fullPath, sig)
+      const subId = typeof obj.conversationId === 'string' ? obj.conversationId : f.slice(0, -5)
+      if (!subId) continue
+      const rawState = typeof obj.state === 'string' && obj.state.trim() !== '' ? obj.state.trim() : undefined
+      const existing = this.trackedSubagents.get(subId)
+      if (existing) {
+        if (!existing.terminal && rawState !== undefined && rawState !== existing.state && !isActiveState(rawState)) {
+          this.pollSubagentTranscript(existing)
+          existing.state = rawState; existing.terminal = true; existing.lastAt = Date.now(); existing.lastAction = `Stopped (${rawState})`
+          const stateKey = `subagent-state-${subId}-${rawState}`
+          if (baselineOnly) this.seenStepKeys.add(stateKey)
+          else this.emitSubagentEvent(stateKey, `[Subagent · ${existing.role}] Subagent stopped (${rawState})\n`, obj)
         }
-        const subId = typeof obj?.conversationId === 'string' ? obj.conversationId : f.replace(/\.json$/, '')
-        if (!subId) continue
-
-        const rawState = typeof obj?.state === 'string' && obj.state.trim() !== '' ? obj.state.trim() : undefined
-        const existing = this.trackedSubagents.get(subId)
-        if (existing) {
-          if (!existing.terminal && rawState !== undefined && rawState !== existing.state && !isActiveSubagentState(rawState)) {
-            this.pollSubagentTranscript(existing)
-            existing.state = rawState
-            existing.terminal = true
-            existing.lastAt = Date.now()
-            existing.lastAction = `Stopped (${rawState})`
-            const stateKey = `subagent-state-${subId}-${rawState}`
-            if (baselineOnly) {
-              this.seenStepKeys.add(stateKey)
-            } else {
-              this.emitSubagentEvent(stateKey, `[Subagent · ${existing.role}] Subagent stopped (${rawState})\n`, obj)
-            }
-          }
-          continue
-        }
-
-        const desc = obj?.subagentDescriptor
-        const role = typeof desc?.role === 'string' && desc.role !== '' ? desc.role : 'Worker'
-        const typeName = typeof desc?.typeName === 'string' && desc.typeName !== '' ? desc.typeName : 'Subagent'
-
-        const subBrainDir = findBrainDir(subId, this.accountHome) ?? join(bDir, '..', subId)
-        const active = isActiveSubagentState(rawState)
-        const logPath = join(subBrainDir, '.system_generated', 'logs', 'transcript.jsonl')
-        const initialOffset = baselineOnly ? fileSizeOrZero(logPath) : 0
-        // Baseline rows are history: freshness comes from the descriptor mtime.
-        const descMtime = baselineOnly ? statSync(fullPath).mtimeMs : Date.now()
-        const tracked: TrackedSubagent = {
-          conversationId: subId,
-          role,
-          typeName,
-          brainDir: subBrainDir,
-          state: rawState,
-          terminal: !active,
-          cursor: createTranscriptCursor(initialOffset),
-          lines: 0,
-          startedAt: descMtime, lastAt: descMtime,
-          lastAction: active ? `Started subagent (${typeName})` : `Not running (${rawState ?? 'unknown'})`,
-        }
-        this.trackedSubagents.set(subId, tracked)
-
-        // Announce spawn only when the descriptor represents an active subagent.
-        const spawnKey = `subagent-spawn-${subId}`
-        if (baselineOnly) {
-          this.seenStepKeys.add(spawnKey)
-        } else if (active) {
-          this.emitSubagentEvent(spawnKey, `[Subagent · ${role}] Started subagent (${typeName})\n`, obj)
-        } else {
-          this.seenStepKeys.add(spawnKey)
-          // Even a subagent that terminated before the first poll can leave an
-          // authoritative 429 quota error in this turn's transcript; scan once
-          // in quota-only mode without emitting stale tool/chat chatter.
-          this.pollSubagentTranscript(tracked, true)
-          if (rawState !== undefined) {
-            this.emitSubagentEvent(
-              `subagent-state-${subId}-${rawState}`,
-              `[Subagent · ${role}] Subagent not running (${rawState})\n`,
-              obj,
-            )
-          }
-        }
-      } catch (err) {
-        noteFailure(this.opts.log, `descriptor ${f}`, err)
+        continue
+      }
+      const desc = obj.subagentDescriptor
+      const role = typeof desc?.role === 'string' && desc.role ? desc.role : 'Worker'
+      const typeName = typeof desc?.typeName === 'string' && desc.typeName ? desc.typeName : 'Subagent'
+      const subBrainDir = findBrainDir(subId, this.accountHome) ?? join(bDir!, '..', subId)
+      const active = isActiveState(rawState), descMtime = baselineOnly ? st.mtimeMs : Date.now()
+      const tracked: TrackedSubagent = {
+        conversationId: subId, role, typeName, brainDir: subBrainDir, ...(rawState !== undefined ? { state: rawState } : {}),
+        terminal: !active, cursor: createTranscriptCursor(baselineOnly ? fileSizeOrZero(join(subBrainDir, '.system_generated', 'logs', 'transcript.jsonl')) : 0),
+        lines: 0, startedAt: descMtime, lastAt: descMtime, lastAction: active ? `Started subagent (${typeName})` : `Not running (${rawState ?? 'unknown'})`,
+      }
+      this.trackedSubagents.set(subId, tracked)
+      const spawnKey = `subagent-spawn-${subId}`
+      if (baselineOnly) this.seenStepKeys.add(spawnKey)
+      else if (active) this.emitSubagentEvent(spawnKey, `[Subagent · ${role}] Started subagent (${typeName})\n`, obj)
+      else {
+        this.seenStepKeys.add(spawnKey); this.pollSubagentTranscript(tracked, true)
+        if (rawState !== undefined) this.emitSubagentEvent(`subagent-state-${subId}-${rawState}`, `[Subagent · ${role}] Subagent not running (${rawState})\n`, obj)
       }
     }
   }
 
   private pollSubagentTranscript(sub: TrackedSubagent, quotaOnly = false): void {
-    const logPath = join(sub.brainDir, '.system_generated', 'logs', 'transcript.jsonl')
-    for (const line of readTranscriptDelta(logPath, sub.cursor)) {
-      try {
-        const o = JSON.parse(line) as {
-          step_index?: unknown
-          source?: unknown
-          type?: unknown
-          status?: unknown
-          content?: unknown
-          tool_calls?: Array<{ name?: unknown; args?: unknown }>
+    for (const line of readTranscriptDelta(join(sub.brainDir, '.system_generated', 'logs', 'transcript.jsonl'), sub.cursor)) {
+      let o: { step_index?: unknown; type?: unknown; status?: unknown; content?: unknown; tool_calls?: Array<{ name?: unknown; args?: unknown }> }
+      try { o = JSON.parse(line) as typeof o } catch { continue }
+      const stepIdx = typeof o.step_index === 'number' ? o.step_index : ++sub.lines
+      if (typeof o.step_index === 'number') sub.lines += 1
+      const baseKey = `subagent-${sub.conversationId}-${stepIdx}`
+      if (!quotaOnly) {
+        if (Array.isArray(o.tool_calls) && o.tool_calls.length > 0) {
+          o.tool_calls.forEach((tc, i) => {
+            const toolName = typeof tc?.name === 'string' ? tc.name : ''
+            if (!toolName) return
+            const msg = formatSubagentAction(sub.role, toolName, tc.args)
+            sub.lastAction = msg; sub.lastAt = Date.now()
+            this.emitSubagentEvent(`${baseKey}-tc-${i}`, `${msg}\n`, o)
+          })
+        } else if (o.type === 'PLANNER_RESPONSE' && typeof o.content === 'string' && o.content.trim()) {
+          const firstLine = o.content.trim().split('\n')[0]!.replace(HEADING_RE, '').slice(0, 100)
+          if (firstLine) this.emitSubagentEvent(`${baseKey}-content`, `[Subagent · ${sub.role}] Progress: ${firstLine}\n`, o)
         }
-        sub.lines += 1
-        const stepIdx = typeof o.step_index === 'number' ? o.step_index : sub.lines
-        const baseKey = `subagent-${sub.conversationId}-${stepIdx}`
-
-        if (!quotaOnly) {
-          if (Array.isArray(o.tool_calls) && o.tool_calls.length > 0) {
-            for (let tcIdx = 0; tcIdx < o.tool_calls.length; tcIdx++) {
-              const tc = o.tool_calls[tcIdx]!
-              const toolName = typeof tc?.name === 'string' ? tc.name : ''
-              if (toolName === '') continue
-              const msg = formatSubagentAction(sub.role, toolName, tc.args)
-              sub.lastAction = msg
-              sub.lastAt = Date.now()
-              this.emitSubagentEvent(`${baseKey}-tc-${tcIdx}`, `${msg}\n`, o)
-            }
-          } else if (o.type === 'PLANNER_RESPONSE' && typeof o.content === 'string' && o.content.trim() !== '') {
-            const firstLine = o.content.trim().split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 100)
-            if (firstLine !== '') {
-              this.emitSubagentEvent(`${baseKey}-content`, `[Subagent · ${sub.role}] Progress: ${firstLine}\n`, o)
-            }
+      }
+      if (typeof o.status === 'string' && TERMINAL_STATUS_RE.test(o.status.trim())) {
+        if (!quotaOnly) this.emitSubagentEvent(`${baseKey}-status`, `[Subagent · ${sub.role}] Execution failed/aborted (${o.status})\n`, o)
+        if (ERR_FAILED_RE.test(o.status.trim()) && typeof o.content === 'string' && extractAuthoritativeSubagentQuotaError(o.content, false)) {
+          const qKey = `subagent-quota-${sub.conversationId}-${stepIdx}`
+          if (!this.seenStepKeys.has(qKey)) {
+            const model = extractQuotaErrorModel(o.content), resetMs = parseResetDurationMs(o.content)
+            this.emitSubagentEvent(qKey, `[Subagent · ${sub.role}] Quota exhausted, preparing to switch accounts...\n`, o)
+            this.opts.onQuotaExhausted?.({ source: 'subagent-transcript', errorText: o.content, role: sub.role, conversationId: sub.conversationId, ...(model ? { model } : {}), ...(resetMs !== undefined ? { resetMs } : {}) })
           }
         }
-        if (isTerminalTranscriptStatus(o.status)) {
-          if (!quotaOnly) {
-            this.emitSubagentEvent(`${baseKey}-status`, `[Subagent · ${sub.role}] Execution failed/aborted (${o.status})\n`, o)
-          }
-          if (
-            /^(ERROR|FAILED)$/i.test(o.status.trim())
-            && typeof o.content === 'string'
-            && extractAuthoritativeSubagentQuotaError(o.content, false)
-          ) {
-            const qKey = `subagent-quota-${sub.conversationId}-${stepIdx}`
-            if (!this.seenStepKeys.has(qKey)) {
-              const model = extractQuotaErrorModel(o.content)
-              const resetMs = parseResetDurationMs(o.content)
-              this.emitSubagentEvent(qKey, `[Subagent · ${sub.role}] Quota exhausted, preparing to switch accounts...\n`, o)
-              this.opts.onQuotaExhausted?.({
-                source: 'subagent-transcript',
-                errorText: o.content,
-                role: sub.role,
-                conversationId: sub.conversationId,
-                ...(model ? { model } : {}),
-                ...(resetMs !== undefined ? { resetMs } : {}),
-              })
-            }
-          }
-        }
-      } catch {
-        // skip malformed line
       }
     }
-  }
-
-  activeBackgroundTasks(now = Date.now()) {
-    return this.taskActivity.activeTasks(now, SUBAGENT_LIVE_WINDOW_MS)
   }
 
   snapshot(): SubagentSnapshot {
     const now = Date.now()
     const items: SubagentSnapshotItem[] = [
       ...[...this.trackedSubagents.values()].map((s) => ({
-        conversationId: s.conversationId, role: s.role, typeName: s.typeName,
-        ...(s.state === undefined ? {} : { state: s.state }),
+        conversationId: s.conversationId, role: s.role, typeName: s.typeName, ...(s.state === undefined ? {} : { state: s.state }),
         running: !s.terminal && now - s.lastAt <= SUBAGENT_LIVE_WINDOW_MS, lastAction: s.lastAction, startedAt: s.startedAt, lastAt: s.lastAt,
       })),
       ...this.taskActivity.snapshotItems(now, SUBAGENT_LIVE_WINDOW_MS),

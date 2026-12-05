@@ -1,57 +1,15 @@
-// Session restore & mode/model/effort configuration helpers for AcpProcess.
-import { looksLikeAuthFailure, sleepWithAbort, type PermissionMode } from '../../common/types.ts'
 import type { AccountPlanTier } from '../../common/pool-types.ts'
+import { looksLikeAuthFailure, sleepWithAbort, type PermissionMode } from '../../common/types.ts'
 
-/** Spawn/configuration options for one resident `agy acp` process. */
 export interface AcpProcessOptions {
-  bin: string
-  cwd: string
-  env?: NodeJS.ProcessEnv
-  permissionMode: PermissionMode
-  sandbox?: boolean
-  agent?: string
-  addDirs?: readonly string[]
-  preemptAutoUpdate?: boolean
-  log?: (msg: string) => void
-  /** Directory for the per-process `acp-*.log` (default: <state>/logs). */
-  logDir?: string
-  /** Explicit log file path (tests / diagnostics); overrides `logDir`. */
-  logFile?: string
-  /** Account this process is SUPPOSED to authenticate as (identity gate). */
-  expectedEmail?: string
-  /** Account has its own isolated HOME; a keyring fallback means the wrong account. */
-  expectedIsolated?: boolean
+  bin: string; cwd: string; env?: NodeJS.ProcessEnv; permissionMode: PermissionMode
+  sandbox?: boolean; agent?: string; addDirs?: readonly string[]; preemptAutoUpdate?: boolean
+  log?: (msg: string) => void; logDir?: string; logFile?: string; expectedEmail?: string; expectedIsolated?: boolean
 }
-
-export interface AcpStdioMcpServer {
-  name: string
-  command: string
-  args: string[]
-  env: Array<{ name: string; value: string }>
-}
-
-export interface AcpOpenSessionResult {
-  sessionId: string
-  status: AcpSessionOpenStatus
-  /** True when resume/load failed to prove restoration. */
-  resumeFailed: boolean
-  planTier?: AccountPlanTier
-}
-
-/** How a requested session id was resolved when the session was opened. */
+export interface AcpStdioMcpServer { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }
 export type AcpSessionOpenStatus = 'cached' | 'resumed' | 'loaded' | 'created'
-
-export function isAuthRpcError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err)
-  return looksLikeAuthFailure(msg) || /\bauth_required\b|authentication required|invalid_grant|not logged into antigravity/i.test(msg)
-}
-
-export interface AcpSessionConfigState {
-  mode: string
-  model: string
-  effort: string
-}
-
+export interface AcpOpenSessionResult { sessionId: string; status: AcpSessionOpenStatus; resumeFailed: boolean; planTier?: AccountPlanTier }
+export interface AcpSessionConfigState { mode: string; model: string; effort: string }
 export interface AcpSessionOpsHost {
   request(method: string, params: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<Record<string, unknown>>
   subscribeSession(sessionId: string, listener: (u: Record<string, unknown>) => void): () => void
@@ -60,26 +18,19 @@ export interface AcpSessionOpsHost {
   sessionModelsFor(sid: string): ReadonlySet<string> | undefined
 }
 
-/**
- * Restore a previously persisted ACP session via `session/resume`, falling back
- * to `session/load` with replay evidence. Empty `session/load` sessions are
- * closed immediately so they do not leak inside the resident ACP server.
- */
+const AUTH_RPC_RE = /\bauth_required\b|authentication required|invalid_grant|not logged into antigravity/i
+const REPLAY_KINDS = new Set(['agent_message_chunk', 'agent_thought_chunk', 'user_message_chunk', 'tool_call', 'tool_call_update'])
+
+export function isAuthRpcError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return looksLikeAuthFailure(msg) || AUTH_RPC_RE.test(msg)
+}
+
 export async function restoreAcpSession(
-  host: AcpSessionOpsHost,
-  sessionId: string,
-  cwd: string,
-  addDirs?: readonly string[],
-  signal?: AbortSignal,
-  mcpServers: readonly AcpStdioMcpServer[] = [],
+  host: AcpSessionOpsHost, sessionId: string, cwd: string, addDirs?: readonly string[], signal?: AbortSignal, mcpServers: readonly AcpStdioMcpServer[] = [],
 ): Promise<{ sessionId: string; status: AcpSessionOpenStatus } | null> {
   if (signal?.aborted) throw new Error('ACP session restore aborted')
-  const baseParams: Record<string, unknown> = {
-    sessionId,
-    cwd,
-    mcpServers,
-    ...(addDirs && addDirs.length > 0 ? { additionalDirectories: [...addDirs] } : {}),
-  }
+  const baseParams: Record<string, unknown> = { sessionId, cwd, mcpServers, ...(addDirs?.length ? { additionalDirectories: [...addDirs] } : {}) }
   try {
     const r = await host.request('session/resume', baseParams, 30_000, signal)
     const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
@@ -88,20 +39,13 @@ export async function restoreAcpSession(
   } catch (err) {
     if (signal?.aborted || isAuthRpcError(err)) throw err
   }
-  let replayed = 0
-  let cachedReadTokens = 0
+  let replayed = 0, cachedReadTokens = 0
   const unsub = host.subscribeSession(sessionId, (u) => {
     const kind = typeof u.sessionUpdate === 'string' ? u.sessionUpdate : ''
-    if (
-      kind === 'agent_message_chunk' || kind === 'agent_thought_chunk' ||
-      kind === 'user_message_chunk' || kind === 'tool_call' || kind === 'tool_call_update'
-    ) {
-      replayed += 1
-    }
+    if (REPLAY_KINDS.has(kind)) replayed += 1
     if (kind === 'usage_update') {
       const raw = u.cachedReadTokens ?? u.cache_read_tokens ?? u.cached_read_tokens
-      const n = typeof raw === 'number' ? raw : Number.NaN
-      if (Number.isFinite(n) && n > cachedReadTokens) cachedReadTokens = n
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > cachedReadTokens) cachedReadTokens = raw
     }
   })
   try {
@@ -110,79 +54,48 @@ export async function restoreAcpSession(
     host.rememberModels(sid, r)
     if (replayed === 0) await sleepWithAbort(300, signal)
     if (signal?.aborted) throw new Error('ACP session/load aborted')
-    if (replayed === 0 && cachedReadTokens === 0) {
-      void host.closeSession(sid)
-      return null
-    }
+    if (replayed === 0 && cachedReadTokens === 0) { void host.closeSession(sid); return null }
     return { sessionId: sid, status: 'loaded' }
   } catch (err) {
     if (signal?.aborted || isAuthRpcError(err)) throw err
     return null
-  } finally {
-    unsub()
-  }
+  } finally { unsub() }
 }
 
-/**
- * Apply mode/model/effort to an ACP session, skipping unchanged fields (#167).
- * Only records fields whose RPC actually succeeded, and resets `plan -> skip`
- * back to `default` mode so a session never gets trapped read-only.
- */
+async function tryConfigRpc(host: AcpSessionOpsHost, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<boolean> {
+  const ok = await host.request(method, params, 15_000, signal).then(() => true, () => false)
+  if (signal?.aborted) throw new Error('ACP session config aborted')
+  return ok
+}
+
 export async function applyAcpSessionConfig(
-  host: AcpSessionOpsHost,
-  sid: string,
-  prev: AcpSessionConfigState | undefined,
-  opts: { mode: PermissionMode; model: string; effort: string },
-  signal?: AbortSignal,
+  host: AcpSessionOpsHost, sid: string, prev: AcpSessionConfigState | undefined,
+  opts: { mode: PermissionMode; model: string; effort: string }, signal?: AbortSignal,
 ): Promise<AcpSessionConfigState> {
   if (signal?.aborted) throw new Error('ACP session config aborted')
   const { mode, model, effort } = opts
   let appliedMode = prev?.mode ?? ''
   if (prev?.mode !== mode) {
-    if (mode !== 'skip') {
-      const ok = await host.request('session/set_mode', { sessionId: sid, modeId: mode }, 15_000, signal)
-        .then(() => true)
-        .catch(() => false)
-      if (signal?.aborted) throw new Error('ACP session config aborted')
-      if (ok) appliedMode = mode
-    } else if (prev?.mode && prev.mode !== 'skip') {
-      const ok = await host.request('session/set_mode', { sessionId: sid, modeId: 'default' }, 15_000, signal)
-        .then(() => true)
-        .catch(() => false)
-      if (signal?.aborted) throw new Error('ACP session config aborted')
-      if (ok) appliedMode = 'skip'
-    } else {
-      appliedMode = 'skip'
-    }
+    if (mode !== 'skip') { if (await tryConfigRpc(host, 'session/set_mode', { sessionId: sid, modeId: mode }, signal)) appliedMode = mode }
+    else if (prev?.mode && prev.mode !== 'skip') { if (await tryConfigRpc(host, 'session/set_mode', { sessionId: sid, modeId: 'default' }, signal)) appliedMode = 'skip' }
+    else appliedMode = 'skip'
   }
   const modelChanged = model !== '' && prev?.model !== model
-  let appliedAtomically = false
-  let appliedModel = prev?.model ?? ''
+  let appliedAtomically = false, appliedModel = prev?.model ?? ''
   if (modelChanged) {
     const atomicId = effort !== '' && !model.endsWith('-' + effort) ? `${model}-${effort}` : model
     if (host.sessionModelsFor(sid)?.has(atomicId)) {
-      appliedAtomically = await host.request('session/set_model', { sessionId: sid, modelId: atomicId }, 15_000, signal)
-        .then(() => true)
-        .catch(() => false)
-      if (signal?.aborted) throw new Error('ACP session config aborted')
+      appliedAtomically = await tryConfigRpc(host, 'session/set_model', { sessionId: sid, modelId: atomicId }, signal)
       if (appliedAtomically) appliedModel = model
     }
-    if (!appliedAtomically) {
-      const ok = await host.request('session/set_config_option', { sessionId: sid, configId: 'model', value: model }, 15_000, signal)
-        .then(() => true)
-        .catch(() => false)
-      if (signal?.aborted) throw new Error('ACP session config aborted')
-      if (ok) appliedModel = model
+    if (!appliedAtomically && await tryConfigRpc(host, 'session/set_config_option', { sessionId: sid, configId: 'model', value: model }, signal)) {
+      appliedModel = model
     }
   }
   const effortToSend = effort !== '' ? effort : modelChanged ? '' : (prev?.effort ?? '')
   let appliedEffort = appliedAtomically ? effortToSend : (modelChanged ? '' : (prev?.effort ?? ''))
   if (!appliedAtomically && effortToSend !== '' && (modelChanged || prev?.effort !== effortToSend)) {
-    const ok = await host.request('session/set_config_option', { sessionId: sid, configId: 'thought_level', value: effortToSend }, 15_000, signal)
-      .then(() => true)
-      .catch(() => false)
-    if (signal?.aborted) throw new Error('ACP session config aborted')
-    if (ok) appliedEffort = effortToSend
+    if (await tryConfigRpc(host, 'session/set_config_option', { sessionId: sid, configId: 'thought_level', value: effortToSend }, signal)) appliedEffort = effortToSend
   }
   return { mode: appliedMode, model: appliedModel, effort: appliedEffort }
 }

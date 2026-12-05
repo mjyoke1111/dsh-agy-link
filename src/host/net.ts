@@ -1,32 +1,26 @@
-// Proxy-aware & account-isolated fetch for Google endpoints.
-//
-// Node's built-in fetch ignores HTTP_PROXY/HTTPS_PROXY env vars, which
-// silently broke every quota/OAuth call behind a proxy ("fetch failed"
-// while curl worked). We use undici's OWN fetch with EnvHttpProxyAgent:
-// mixing an external undici dispatcher into Node's built-in fetch throws
-// UND_ERR_INVALID_ARG (bundled-undici version skew), so the dispatcher and
-// the fetch must come from the same undici copy.
-//
-// Anti-correlation invariant: dispatchers are keyed by `accountScope@@proxy`
-// so two Google accounts sharing one proxy never multiplex Bearer tokens over
-// the same upstream TCP socket / TLS session.
 import { EnvHttpProxyAgent, ProxyAgent, fetch as undiciFetch } from 'undici'
 import { detectSystemProxy } from './wincred.ts'
 
+const MAX_CACHED_AGENTS = 32
+export const AGY_FETCH_TIMEOUT_MS = 10_000
 let defaultEnvAgent: EnvHttpProxyAgent | null = null
 const perProxyAgents = new Map<string, ProxyAgent>()
 const perScopeEnvAgents = new Map<string, EnvHttpProxyAgent>()
 
-const MAX_CACHED_AGENTS = 32
-
-function getDefaultEnvAgent(): EnvHttpProxyAgent {
-  defaultEnvAgent ??= new EnvHttpProxyAgent()
-  return defaultEnvAgent
+function lruAgent<T extends { close(): Promise<void> }>(map: Map<string, T>, key: string, create: () => T): T {
+  const hit = map.get(key)
+  if (hit) { map.delete(key); map.set(key, hit); return hit }
+  if (map.size >= MAX_CACHED_AGENTS) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) { const old = map.get(oldest); map.delete(oldest); void old?.close().catch(() => undefined) }
+  }
+  const next = create()
+  map.set(key, next)
+  return next
 }
 
 export function dispatcherKeyFor(proxyUrl?: string, accountScope?: string): string {
-  const scope = accountScope && accountScope.trim() !== '' ? accountScope.trim() : 'global'
-  const effective = (proxyUrl ?? '').trim() || (detectSystemProxy() ?? '').trim() || 'env'
+  const scope = accountScope?.trim() || 'global', effective = (proxyUrl ?? '').trim() || (detectSystemProxy() ?? '').trim() || 'env'
   return `${scope}@@${effective}`
 }
 
@@ -35,81 +29,21 @@ export function agentForScope(proxyUrl?: string, accountScope?: string): EnvHttp
   if (effective) {
     const parsed = new URL(effective)
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      const key = dispatcherKeyFor(effective, accountScope)
-      let agent = perProxyAgents.get(key)
-      if (agent) {
-        // Refresh LRU recency so primary/hot accounts are never evicted first.
-        perProxyAgents.delete(key)
-        perProxyAgents.set(key, agent)
-      } else {
-        if (perProxyAgents.size >= MAX_CACHED_AGENTS) {
-          const oldestKey = perProxyAgents.keys().next().value
-          if (oldestKey !== undefined) {
-            const old = perProxyAgents.get(oldestKey)
-            perProxyAgents.delete(oldestKey)
-            void old?.close().catch(() => undefined)
-          }
-        }
-        agent = new ProxyAgent(effective)
-        perProxyAgents.set(key, agent)
-      }
-      return agent
+      return lruAgent(perProxyAgents, dispatcherKeyFor(effective, accountScope), () => new ProxyAgent(effective))
     }
   }
-  if (accountScope && accountScope.trim() !== '') {
-    const scopeKey = accountScope.trim()
-    let envScoped = perScopeEnvAgents.get(scopeKey)
-    if (envScoped) {
-      perScopeEnvAgents.delete(scopeKey)
-      perScopeEnvAgents.set(scopeKey, envScoped)
-    } else {
-      if (perScopeEnvAgents.size >= MAX_CACHED_AGENTS) {
-        const oldestKey = perScopeEnvAgents.keys().next().value
-        if (oldestKey !== undefined) {
-          const old = perScopeEnvAgents.get(oldestKey)
-          perScopeEnvAgents.delete(oldestKey)
-          void old?.close().catch(() => undefined)
-        }
-      }
-      envScoped = new EnvHttpProxyAgent()
-      perScopeEnvAgents.set(scopeKey, envScoped)
-    }
-    return envScoped
-  }
-  return getDefaultEnvAgent()
+  if (accountScope?.trim()) return lruAgent(perScopeEnvAgents, accountScope.trim(), () => new EnvHttpProxyAgent())
+  return (defaultEnvAgent ??= new EnvHttpProxyAgent())
 }
 
-/** Close cached per-proxy, per-account, and default dispatchers on plugin disposal. */
 export async function closeProxyAgents(): Promise<void> {
-  const agents: Array<{ close(): Promise<void> }> = [
-    ...perProxyAgents.values(),
-    ...perScopeEnvAgents.values(),
-  ]
-  if (defaultEnvAgent !== null) {
-    agents.push(defaultEnvAgent)
-    defaultEnvAgent = null
-  }
-  perProxyAgents.clear()
-  perScopeEnvAgents.clear()
+  const agents: Array<{ close(): Promise<void> }> = [...perProxyAgents.values(), ...perScopeEnvAgents.values(), ...(defaultEnvAgent ? [defaultEnvAgent] : [])]
+  defaultEnvAgent = null; perProxyAgents.clear(); perScopeEnvAgents.clear()
   await Promise.allSettled(agents.map((a) => a.close()))
 }
 
-export const AGY_FETCH_TIMEOUT_MS = 10_000
-
-/** fetch() honoring env/per-account proxies and per-account connection-pool isolation. */
-export function agyFetch(
-  url: string,
-  init: RequestInit = {},
-  proxyUrl?: string,
-  accountScope?: string,
-): Promise<Response> {
+export function agyFetch(url: string, init: RequestInit = {}, proxyUrl?: string, accountScope?: string): Promise<Response> {
   const callerSignal = (init as { signal?: AbortSignal | null }).signal ?? undefined
-  const signal = callerSignal !== undefined
-    ? AbortSignal.any([AbortSignal.timeout(AGY_FETCH_TIMEOUT_MS), callerSignal])
-    : AbortSignal.timeout(AGY_FETCH_TIMEOUT_MS)
-  return undiciFetch(url, {
-    ...(init as object),
-    signal,
-    dispatcher: agentForScope(proxyUrl, accountScope),
-  }) as unknown as Promise<Response>
+  const signal = callerSignal ? AbortSignal.any([AbortSignal.timeout(AGY_FETCH_TIMEOUT_MS), callerSignal]) : AbortSignal.timeout(AGY_FETCH_TIMEOUT_MS)
+  return undiciFetch(url, { ...(init as object), signal, dispatcher: agentForScope(proxyUrl, accountScope) }) as unknown as Promise<Response>
 }
