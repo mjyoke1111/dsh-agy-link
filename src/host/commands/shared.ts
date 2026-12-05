@@ -159,6 +159,7 @@ export const HELP = [
   '- `/agy workspace [path]` — set the agy working directory (absolute path; omit to show)',
   '- `/agy add-dir [list|add <path>|remove <path>|clear]` (`/agy add-dirs`) — manage extra workspace directories (`--add-dir`)',
   '- `/agy conversations [list|clean|compact]` (`/agy convs`) — inspect, prune, or compact saved agy conversation storage',
+  '- `/agy swarm [status|board] [minutes]` — inspect live Antigravity swarm workers and board posts (read-only, non-interrupting)',
   '- `/agy clear` — drop the most recent conversation binding',
   '- `/agy doctor` — write a diagnostic report and return its path',
   '- `/agy help` — this text',
@@ -167,7 +168,7 @@ export const HELP = [
   '- `/atw <question>` — read-only side question dock (alias of `/agy btw`)',
   '- `/tsl [turn|--text ...|auto on|off]` — Gemini plain-language translation card',
   '- `/aplan [task]` · `/agoal <obj|status|pause|...>` · `/agrill [topic]` · `/aboost [task]` — direct conversation launch (`/aplan` enforces read-only plan mode)',
-  '- `/aswarm <task>` · `/ateamwork <task>` · `/aschedule <task>` · `/abrowser <task>` · `/acmd </cmd|list>` — native agy workflow passthrough into this session',
+  '- `/aswarm <task|status|board>` · `/ateamwork <task>` · `/aschedule <task>` · `/abrowser <task>` · `/acmd </cmd|list>` — native agy workflow passthrough & read-only swarm dashboard',
   '- `/acompact [focus]` · `/afork [list|restore <id>]` · `/alearn [--apply] [focus]` — session compaction, branching, and `.agents/` skill extraction',
 ].join('\n')
 
