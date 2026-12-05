@@ -1,0 +1,134 @@
+name: Bug Report
+description: Report a defect or unexpected behavior in dsh-agy-link
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please fill out the details below so we can reproduce and fix the issue quickly.
+        **Security reminder:** Never paste raw OAuth tokens, authorization codes, cookies, or proxy passwords. Run `/agy doctor` in DSH for automatically redacted diagnostics.
+
+  - type: input
+    id: plugin_version
+    attributes:
+      label: dsh-agy-link version
+      description: Release tag or package version (e.g. `0.6.138-plus.1`).
+      placeholder: "0.6.138-plus.1"
+    validations:
+      required: true
+
+  - type: input
+    id: agy_version
+    attributes:
+      label: agy CLI version
+      description: Output of `agy --version`.
+      placeholder: "1.5.24"
+    validations:
+      required: true
+
+  - type: input
+    id: node_version
+    attributes:
+      label: Node.js version
+      description: Output of `node -v` (requires Node >= 24).
+      placeholder: "v24.x.x"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - WSL (Windows Subsystem for Linux)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: dsh_client
+    attributes:
+      label: DSH Client / Environment
+      options:
+        - DSH Desktop / Web
+        - DSH Go (Mobile)
+        - DSH Headless / CLI
+        - Remote Browser (Tunnel / Reverse Proxy)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport Mode
+      description: Configured `transport` mode (default is `acp`).
+      options:
+        - acp (default)
+        - cli
+        - Unknown / Not applicable
+    validations:
+      required: false
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including any error message shown in the sidebar panel or command output.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+      description: Describe the expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to reproduce the issue.
+      placeholder: |
+        1. Configure ...
+        2. Run `/agy ...` or switch model to ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics (`/agy doctor`)
+      description: Run `/agy doctor` in DSH and paste the redacted report or relevant logs below.
+      render: text
+    validations:
+      required: false
+
+  - type: dropdown
+    id: worked_before
+    attributes:
+      label: Did this work in an earlier version?
+      options:
+        - Yes (regression)
+        - No (first install / never worked)
+        - Not sure
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I have confirmed no raw OAuth tokens, auth codes, cookies, or secrets are included above.
+          required: true
+        - label: I have searched existing issues to avoid filing a duplicate.
+          required: false
