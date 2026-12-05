@@ -1,20 +1,23 @@
 #!/usr/bin/env node
 // Professional fork SemVer helper for mjyoke1111/dsh-agy-link.
 //
-// Versioning scheme: `<upstream-semver>-plus.<rev>` (e.g. `0.6.138-plus.1`).
+// Versioning scheme: `<upstream-semver>-plus.<rev>` (e.g. `0.6.138-plus.2`).
 // - When upstream bumps `X.Y.Z`, fork revision resets cleanly to `X.Y.Z-plus.1`.
 // - When fork-only changes ship on the same upstream base (`--bump-fork`),
 //   revision increments (`-plus.1` -> `-plus.2`).
-// - Preserves fork repository/bugs/homepage URLs in package.json so upstream
-//   merges never overwrite fork metadata.
+// - Preserves fork repository/bugs/homepage URLs AND required fork `files`
+//   entries (`CHANGELOG.fork.md`, `CREDITS.md`, `SECURITY.md`) even if an
+//   upstream merge checked out upstream's `package.json` before running.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const FORK_SLUG = 'mjyoke1111/dsh-agy-link'
 const FORK_REPO_URL = `git+https://github.com/${FORK_SLUG}.git`
 const FORK_BUGS_URL = `https://github.com/${FORK_SLUG}/issues`
 const FORK_HOMEPAGE = `https://github.com/${FORK_SLUG}#readme`
+const REQUIRED_FORK_FILES = ['CHANGELOG.fork.md', 'CREDITS.md', 'SECURITY.md']
 
 const SEMVER_RE = /^(\d+\.\d+\.\d+)(?:-plus\.(\d+))?/
 
@@ -43,14 +46,29 @@ function writeJsonPreservingNewline(filePath, obj) {
   writeFileSync(filePath, JSON.stringify(obj, null, 2) + '\n', 'utf8')
 }
 
-export function applyForkMetadata(cwd, { upstreamVersion, bumpFork = false } = {}) {
+export function ensureForkFiles(files) {
+  const list = Array.isArray(files) ? [...files] : []
+  let insertAt = list.indexOf('CHANGELOG.md')
+  insertAt = insertAt !== -1 ? insertAt + 1 : list.length
+  for (const entry of REQUIRED_FORK_FILES) {
+    if (!list.includes(entry)) {
+      list.splice(insertAt, 0, entry)
+      insertAt++
+    }
+  }
+  return list
+}
+
+export function applyForkMetadata(cwd, { upstreamVersion, currentVersion, bumpFork = false } = {}) {
   const pkgPath = resolve(cwd, 'package.json')
   const lockPath = resolve(cwd, 'package-lock.json')
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
   const baseUpstream = upstreamVersion ?? readUpstreamPackageVersion(cwd)
-  const nextVersion = computeForkVersion(pkg.version, baseUpstream, bumpFork)
+  const effectiveCurrent = currentVersion ?? pkg.version
+  const nextVersion = computeForkVersion(effectiveCurrent, baseUpstream, bumpFork)
 
   pkg.version = nextVersion
+  pkg.files = ensureForkFiles(pkg.files)
   pkg.repository = { type: 'git', url: FORK_REPO_URL }
   pkg.bugs = { url: FORK_BUGS_URL }
   pkg.homepage = FORK_HOMEPAGE
@@ -68,11 +86,13 @@ export function applyForkMetadata(cwd, { upstreamVersion, bumpFork = false } = {
   return { upstreamVersion: baseUpstream, forkVersion: nextVersion }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2)
   const bumpFork = args.includes('--bump-fork')
-  const explicitIdx = args.indexOf('--upstream-version')
-  const upstreamVersion = explicitIdx !== -1 ? args[explicitIdx + 1] : undefined
-  const res = applyForkMetadata(process.cwd(), { upstreamVersion, bumpFork })
+  const upIdx = args.indexOf('--upstream-version')
+  const curIdx = args.indexOf('--current-version')
+  const upstreamVersion = upIdx !== -1 ? args[upIdx + 1] : undefined
+  const currentVersion = curIdx !== -1 ? args[curIdx + 1] : undefined
+  const res = applyForkMetadata(process.cwd(), { upstreamVersion, currentVersion, bumpFork })
   console.log(JSON.stringify(res))
 }

@@ -42,10 +42,12 @@ jobs:
           BEHIND=$(git rev-list --count HEAD..upstream/main)
           UPSTREAM_SHA=$(git rev-parse --short upstream/main)
           UPSTREAM_VER=$(git show upstream/main:package.json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.version)")
+          CURRENT_VER=$(node -p "require('./package.json').version")
           echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
           echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
           echo "upstream_ver=$UPSTREAM_VER" >> "$GITHUB_OUTPUT"
-          echo "Commits behind upstream/main: $BEHIND (upstream v$UPSTREAM_VER @ $UPSTREAM_SHA)"
+          echo "current_ver=$CURRENT_VER" >> "$GITHUB_OUTPUT"
+          echo "Commits behind upstream/main: $BEHIND (current v$CURRENT_VER, upstream v$UPSTREAM_VER @ $UPSTREAM_SHA)"
 
       - name: Already up to date
         if: steps.fetch.outputs.behind == '0'
@@ -61,7 +63,6 @@ jobs:
           MERGE_EXIT=$?
           set -e
 
-          # Auto-resolve predictable version/lockfile and Chinese-upstream README conflicts
           UNMERGED=$(git diff --name-only --diff-filter=U)
           for f in package.json package-lock.json; do
             if echo "$UNMERGED" | grep -qx "$f"; then
@@ -69,10 +70,12 @@ jobs:
               git add "$f"
             fi
           done
-          if echo "$UNMERGED" | grep -qx "README.md"; then
-            git checkout --ours README.md
-            git add README.md
-          fi
+          while IFS= read -r uf; do
+            if [ "$uf" = "README.md" ] || [[ "$uf" == docs/assets/*.png ]]; then
+              git checkout --ours "$uf"
+              git add "$uf"
+            fi
+          done <<< "$UNMERGED"
 
           REMAINING=$(git diff --name-only --diff-filter=U)
           if [ -n "$REMAINING" ]; then
@@ -86,7 +89,9 @@ jobs:
             exit 0
           fi
 
-          SYNC_JSON=$(node scripts/sync-upstream-version.mjs --upstream-version "${{ steps.fetch.outputs.upstream_ver }}")
+          SYNC_JSON=$(node scripts/sync-upstream-version.mjs \
+            --current-version "${{ steps.fetch.outputs.current_ver }}" \
+            --upstream-version "${{ steps.fetch.outputs.upstream_ver }}")
           FORK_VER=$(echo "$SYNC_JSON" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).forkVersion)")
           git add package.json package-lock.json
           echo "conflict=false" >> "$GITHUB_OUTPUT"
@@ -144,11 +149,12 @@ jobs:
           CREATE_REL="${{ github.event.inputs.create_release || 'true' }}"
           if [ "$CREATE_REL" = "true" ] && ! git rev-parse "$TAG" >/dev/null 2>&1; then
             TARBALL=$(npm pack --silent | tail -n 1)
-            sha256sum "$TARBALL" > SHA256SUMS.txt
+            cp "$TARBALL" dsh-agy-link-latest.tgz
+            sha256sum "$TARBALL" dsh-agy-link-latest.tgz > SHA256SUMS.txt
             git tag -a "$TAG" -m "dsh-agy-link ${TAG} (synced with upstream v${UP_VER})"
             git push origin "$TAG"
-            gh release create "$TAG" "$TARBALL" SHA256SUMS.txt \
+            gh release create "$TAG" "$TARBALL" dsh-agy-link-latest.tgz SHA256SUMS.txt \
               --title "dsh-agy-link ${TAG} (upstream v${UP_VER})" \
-              --notes "Automated verified sync with \`amlyczz/dsh-agy-link\` v${UP_VER} (\`${UP_SHA}\`), including all fork enhancements (live provider guard, read-only \`/aswarm status\` & \`/aswarm board\`, and \`btwInline\` mobile support). All CI & coverage gates passed."
+              --notes "Automated verified sync with \`amlyczz/dsh-agy-link\` v${UP_VER} (\`${UP_SHA}\`), preserving all Plus Edition enhancements (Swarm Dashboard v2 + HTTP API, 12-language unified live localization, English-first runtime copy, \`btwInline\` mobile support, and live provider guard). All CI & coverage gates passed."
           fi
           echo "Synced upstream v${UP_VER} -> ${TAG} successfully." >> "$GITHUB_STEP_SUMMARY"
