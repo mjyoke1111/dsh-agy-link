@@ -18,6 +18,7 @@ import { register as registerBtw } from './routes/btw.ts'
 import { register as registerOrchestration } from './routes/orchestration.ts'
 import { register as registerToolSeats } from './routes/tool-seats.ts'
 import { register as registerConversations } from './routes/conversations.ts'
+import { register as registerSwarm } from './routes/swarm.ts'
 
 export type { WebServerLike, Route, RouteHandler, RouteRegistrar } from './respond.ts'
 
@@ -75,6 +76,7 @@ export function registerRoutes(webServer: WebServerLike, services: HostServices)
   registerOrchestration(reg, services)
   registerToolSeats(reg, services)
   registerConversations(reg, services)
+  registerSwarm(reg, services)
   const disposeLease = registerLease(reg, services, webServer.port)
   return () => {
     disposeBtwStreams()

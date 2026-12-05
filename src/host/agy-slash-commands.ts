@@ -122,6 +122,8 @@ function formatSwarmForward(raw: string, deps: CommandDeps): string | CommandRes
     const res = readSwarmStatus({
       homes: resolveSwarmHomes(deps),
       mode: sub.mode,
+      all: sub.all,
+      json: sub.json,
       ...(sub.windowMinutes !== undefined ? { windowMinutes: sub.windowMinutes } : {}),
     })
     return res.ok ? ok(res.text) : err(res.text)

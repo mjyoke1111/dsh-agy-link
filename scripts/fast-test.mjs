@@ -99,6 +99,7 @@ const PREFIX_TEST_MAP = [
   ['src/client/orchestration/', ['test/client/orchestration-header.test.ts', 'test/client/orchestration-seats.test.ts']],
   ['src/transport/http/routes/orchestration.ts', ['test/transport/http-contract-orchestration-toggle.test.ts', 'test/transport/http-contract-surface.test.ts']],
   ['src/transport/http/routes/tool-seats.ts', ['test/transport/http-contract-orchestration-toggle.test.ts', 'test/client/orchestration-seats.test.ts']],
+  ['src/transport/http/routes/swarm.ts', ['test/transport/http-contract-swarm-route.test.ts', 'test/transport/http-contract-surface.test.ts']],
   ['src/client/hooks/', ['test/client/client-api.test.ts', 'test/client/client-render.test.ts']],
   ['src/client/ui/', ['test/client/modal-overlay-isolation.test.ts', 'test/client/client-render.test.ts']],
 ]
