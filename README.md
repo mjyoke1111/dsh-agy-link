@@ -75,7 +75,7 @@ Each release attaches a prebuilt `dsh-agy-link-<version>.tgz` (with compiled `di
 npm install https://github.com/mjyoke1111/dsh-agy-link/releases/latest/download/dsh-agy-link-latest.tgz
 
 # Option 2: Install directly from GitHub
-npm install https://github.com/mjyoke1111/dsh-agy-link/releases/download/v0.6.138-plus.2/dsh-agy-link-0.6.138-plus.2.tgz
+npm install https://github.com/mjyoke1111/dsh-agy-link/releases/download/v0.6.138-plus.3/dsh-agy-link-0.6.138-plus.2.tgz
 ```
 
 Optional mobile inline `/atw` setup in `cordis.patch.yml` (or via Settings → Antigravity → Runtime):
