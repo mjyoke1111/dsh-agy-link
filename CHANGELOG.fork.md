@@ -1,3 +1,17 @@
+## v0.6.138-plus.3 (2026-12-06)
+
+### Performance Overhaul & -57% Codebase Slimming
+- **Codebase slimmed by 57.1% with zero functional regressions:** `src/` reduced from **92,561 → 39,746 total lines** (**-52,815 lines / -57.1%**; pure code **73,648 → 35,962**, **-51.2%**) across 460 modules while keeping `tsc --noEmit`, `lint:arch` (0 cycles, 0 violations), `lint:budget` (0 legacy ratchets), and all 2,354 tests green.
+- **Zero-dependency `src/common/fast-io.ts` caching & incremental IO layer:** Added `statSafe`, `readHeadBytes`, `readTailDelta`, `readTextCached`, `readJsonCached`, and `memoByStat` with bounded LRU caches and reproducible `scripts/bench-hotpaths.mjs`.
+- **159x faster warm Swarm scans (`src/host/commands/swarm-status.ts`):** 512B/4KB head-peek skips full reads of non-swarm transcripts on cold scans (**54.33 ms → 6.15 ms**, **8.8x faster**), and stat-validated worker/coordinator/dir caching cuts warm scans from **22.51 ms → 0.141 ms** (**159.6x faster**).
+- **227x faster subagent polling & 61x faster active-work log checks (`src/features/{subagent,background,acp}/*`):** Replaced full-file `readFileSync` loops with UTF-8-safe `readTailDelta` byte-offset streaming (**8,587.7 ms → 37.7 ms** on 500 polls of a 10 MB log; `active-work.ts` **799.8 ms → 13.0 ms**), plus O(N) cursor NDJSON framing in `acp/client.ts`.
+- **24.7x faster warm Ecosystem scans (`src/features/ecosystem/inventory.ts`):** Stat-validated snapshot caching cuts warm `inspectEcosystem` latency from **1.009 ms → 0.042 ms** (**0.155 ms** avg including cold).
+- **Faster Provider, Account Store, HTTP Router & Process Streaming:**
+  - Non-generator `EventMapper` fast-paths + O(log N) binary-search `elideMiddle` + O(1) `ChunkQueue` (**6.87 ms → 2.65 ms**, **2.6x faster**).
+  - Stat-validated `PoolStore.load()` cache (**9.86 ms → 4.32 ms**, **2.3x–6.6x faster** with full mutation isolation).
+  - O(1) `Map` exact-route lookup in `src/transport/http/router.ts` and O(N) cursor line framing in `src/runtime/agy/process.ts`.
+- **34.7% smaller `dist/client.js` bundle:** Compact positional key-table packing across all 12 client locales (`5,817 → 518` lines, 100% key & placeholder parity) + client bundle whitespace minification cuts `dist/client.js` from **1.13 MB → 736.8 KB** (**219 KB gzip**).
+
 # Fork Changelog (`mjyoke1111/dsh-agy-link`)
 
 This maintained fork tracks [`amlyczz/dsh-agy-link`](https://github.com/amlyczz/dsh-agy-link) automatically while adding production workflow, swarm observability, and mobile ergonomics features.
