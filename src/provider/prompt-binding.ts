@@ -1,11 +1,3 @@
-// Session-binding resolution for one prompt plan: WHICH agy conversation this
-// hop continues, and when that binding is dropped (model switch, compaction).
-//
-// Split out of prompt.ts: a binding's lifecycle is a responsibility of its own,
-// separate from assembling prompt text, and prompt.ts sits at the 600-line
-// budget. The dependency points one way only — prompt.ts imports this module —
-// so the plan's dependency contract (`PromptPlanDeps`) lives here as well and
-// is re-exported from prompt.ts for its existing importers.
 import type { Message } from '@deepseek-ai/dsh-llm'
 import type { CompactionNotice } from '../common/compaction.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
@@ -18,105 +10,51 @@ import type { DeliverContextOptions } from './context-delivery.ts'
 import { textOf } from './prompt-text.ts'
 import { clearStaleFamilyModelBindings } from './stale-model-bindings.ts'
 
-/** Projection of a live AgyAdapter run needed for binding adoption. */
-export interface ActiveRunView {
-  isSettled: boolean
-  conversationId: string | null
-  accountHome?: string
-}
+export interface ActiveRunView { isSettled: boolean; conversationId: string | null; accountHome?: string }
 
 export interface PromptPlanDeps {
   store: SessionStore
-  /** Reads image bytes from DSH attachment storage (multimodal staging). */
   readImage?: (ref: ImageRefLike) => Promise<Uint8Array | null>
-  /** Look up the live run owning a session (for conversation adoption). */
   getActiveRun: (sessionKey: string) => ActiveRunView | undefined
-  /** Per-session "recently compacted" timestamps (mutated in place). */
   recentlyCompactedSessions: Map<string, number>
-  /** Delivers a history digest: inline when small, tail-inline + archive file when large. */
-  deliverContext: (
-    digest: string,
-    sessionKey: string,
-    extraAddDirs: string[],
-    opts?: DeliverContextOptions,
-  ) => Promise<string>
+  deliverContext: (digest: string, sessionKey: string, extraAddDirs: string[], opts?: DeliverContextOptions) => Promise<string>
 }
 
-/** What `resolvePromptBinding` hands back to prompt assembly. */
 export interface ResolvedPromptBinding {
   binding: SessionBinding | undefined
   compactionNotice: CompactionNotice | undefined
-  /**
-   * The call borrowed the sessionId but cannot be a continuation of it (a
-   * third-party one-shot). The caller must not persist a binding for it.
-   */
   foreignOneShot?: boolean
 }
 
-/**
- * A plugin one-shot that borrowed the main `sessionId` (`@xia-sc/dsh-git`
- * asking for a commit message): ONE hand-built user message — no `id`, no
- * `source`, which every loop-produced message carries — against a binding that
- * recorded far more messages. It must not resume, compact or overwrite that
- * binding; it gets its own agy conversation and leaves `sessions.json` alone
- * (issue #275).
- *
- * Deliberately narrow: a real chat turn after a compaction is handled by the
- * artifact check above, and a genuine first turn has no binding to compare
- * with. `options.system` is NOT part of the test — legitimate chat turns carry
- * it too (see test/provider/system-budget.test.ts).
- */
-function isForeignOneShot(messages: readonly Message[], binding: SessionBinding): boolean {
-  if (messages.length !== 1) return false
-  if (binding.lastMessageCount < messages.length * 4) return false
-  const only = messages[0] as { role?: unknown; id?: unknown; source?: unknown } | undefined
-  return only !== undefined && only.role === 'user' && only.id === undefined && only.source === undefined
-}
-
 export interface ResolveBindingInput {
-  cfg: PluginConfig
-  ctx: CallContext
-  account: ManagedAccount | undefined
-  activeModel: string
-  currentModel: string
-  persistBinding: boolean
-  bindingKey: string
-  sessionAccountKey: string
-  messages: readonly Message[]
-  lastAssistantIdx: number
-  deps: PromptPlanDeps
+  cfg: PluginConfig; ctx: CallContext; account: ManagedAccount | undefined; activeModel: string; currentModel: string
+  persistBinding: boolean; bindingKey: string; sessionAccountKey: string; messages: readonly Message[]
+  lastAssistantIdx: number; deps: PromptPlanDeps
 }
 
-/** Flatten one message's blocks to text (compaction-artifact sniffing only). */
-function messageText(m: unknown): string {
-  const content = (m as { content?: unknown }).content
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .map((b) => (b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : ''))
-    .join('')
-}
+export interface CompactionSurface { chars: number; key?: string }
 
 const COMPACTION_ARTIFACT_RE = /<compacted-summary>|compact-checkpoint/i
+const COMPACTION_TAG_RE = /<compacted-summary>/i
+const COMPACTION_EXTRACT_RE = /<compacted-summary>([\s\S]*?)<\/compacted-summary>/i
 
-export interface CompactionSurface {
-  /** Total characters of every message text DSH handed us this turn. */
-  chars: number
-  /** Identity of the newest compaction artifact, when the list carries one. */
-  key?: string
+function isForeignOneShot(messages: readonly Message[], binding: SessionBinding): boolean {
+  if (messages.length !== 1 || binding.lastMessageCount < 4) return false
+  const only = messages[0] as { role?: unknown; id?: unknown; source?: unknown } | undefined
+  return only?.role === 'user' && only.id === undefined && only.source === undefined
 }
 
-/**
- * The two shape-independent compaction signals (issue #286).
- *
- * `chars` catches DSH pruning tool results in place — the message count does not
- * move, so a count-only watermark sees nothing. `key` catches a small
- * compaction that replaces one summary and drops a couple of nodes: the count
- * stays within 20% but the artifact identity rotates.
- */
+function messageText(m: unknown): string {
+  const c = (m as { content?: unknown }).content
+  if (typeof c === 'string') return c
+  if (!Array.isArray(c)) return ''
+  let out = ''
+  for (const b of c) if (b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string') out += (b as { text: string }).text
+  return out
+}
+
 export function compactionSurface(messages: readonly Message[]): CompactionSurface {
-  let chars = 0
-  let key: string | undefined
+  let chars = 0, key: string | undefined
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (!m) continue
@@ -127,180 +65,70 @@ export function compactionSurface(messages: readonly Message[]): CompactionSurfa
       key = `${typeof id === 'string' ? id : '#' + i}:${text.length}`
     }
   }
-  return { chars, ...(key === undefined ? {} : { key }) }
+  return key === undefined ? { chars } : { chars, key }
 }
 
-/**
- * A count drop is only one of three shapes a compaction takes (issue #286):
- *  - the artifact identity rotated (a small compaction replaced the summary),
- *  - the surface shrank materially (tool results pruned in place),
- *  - or the message list itself dropped.
- * A growing history never matches any of them, so ordinary turns keep the
- * conversation. Legacy bindings carry neither new watermark and are adopted.
- */
 function detectCompaction(binding: SessionBinding, messages: readonly Message[]): boolean {
   const surface = compactionSurface(messages)
-  if (binding.lastCompactionKey !== undefined && surface.key !== undefined &&
-    binding.lastCompactionKey !== surface.key) return true
+  if (binding.lastCompactionKey !== undefined && surface.key !== undefined && binding.lastCompactionKey !== surface.key) return true
   const before = binding.lastSurfaceChars
-  // Below this floor a percentage is meaningless: a 12-message fixture losing
-  // one 2-char message is a 9% "drop" but no compaction (issue #273 invariant).
-  // Real histories that matter are 100K+ characters.
-  if (typeof before === 'number' && before >= 4_000 && before - surface.chars >= 400 &&
-    surface.chars < before * 0.92) return true
+  if (typeof before === 'number' && before >= 4_000 && before - surface.chars >= 400 && surface.chars < before * 0.92) return true
   return (messages.length <= 4 && binding.lastMessageCount >= 5) ||
     (binding.lastMessageCount > 10 && messages.length < Math.floor(binding.lastMessageCount * 0.8)) ||
     (binding.lastMessageCount <= 10 && messages.length < binding.lastMessageCount - 2)
 }
 
-/**
- * The watermarks a binding writer must persist for `detectCompaction` to work
- * on the next turn (issue #286).
- */
-export function bindingWatermarks(
-  messages: readonly Message[],
-  binding: SessionBinding | undefined,
-): Pick<SessionBinding, 'lastSurfaceChars' | 'lastCompactionKey'> {
+export function bindingWatermarks(messages: readonly Message[], binding: SessionBinding | undefined): Pick<SessionBinding, 'lastSurfaceChars' | 'lastCompactionKey'> {
   const surface = compactionSurface(messages)
-  return {
-    lastSurfaceChars: surface.chars,
-    lastCompactionKey: surface.key ?? binding?.lastCompactionKey,
-  }
+  return { lastSurfaceChars: surface.chars, lastCompactionKey: surface.key ?? binding?.lastCompactionKey }
 }
 
-/**
- * Whether the list carries evidence of a real compaction: a non-user message or
- * an explicit `<compacted-summary>` block. A bare user list never qualifies —
- * it is a one-shot caller that borrowed the sessionId, not a compacted history
- * (issue #275).
- */
-function hasCompactionArtifact(messages: readonly Message[]): boolean {
-  return messages.some((m) => {
-    const role = (m as { role?: string }).role
-    return (role !== undefined && role !== 'user') || /<compacted-summary>/i.test(messageText(m))
-  })
-}
+const hasCompactionArtifact = (messages: readonly Message[]): boolean =>
+  messages.some((m) => { const r = (m as { role?: string }).role; return (r !== undefined && r !== 'user') || COMPACTION_TAG_RE.test(messageText(m)) })
 
-/**
- * Look up (or adopt) the agy conversation binding for this session, then apply
- * model-switch and compaction invalidation. Returns the binding to use for
- * prompt assembly plus any compaction notice to surface downstream.
- */
 export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPromptBinding {
   const { cfg, ctx, account, activeModel, currentModel, persistBinding, bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps } = input
-  // Non-persisting calls (aux helpers, one-shot translation) never resume the
-  // main agy conversation, so reading or shrinking the main session's binding
-  // would slice their prompt to a delta or corrupt the main watermark.
   if (!persistBinding) return { binding: undefined, compactionNotice: undefined }
   const { sessionKey, isAux } = ctx
-
   let binding = sessionAccountKey !== '' ? deps.store.get(sessionAccountKey) : undefined
   if (binding === undefined && bindingKey !== '') {
     binding = deps.store.get(bindingKey)
     if (binding === undefined && account === undefined) {
-      for (const [k, b] of Object.entries(deps.store.all())) {
-        if (k.startsWith(`${bindingKey}:`)) {
-          binding = b
-          break
-        }
-      }
+      for (const [k, b] of Object.entries(deps.store.all())) { if (k.startsWith(`${bindingKey}:`)) { binding = b; break } }
     }
   }
-
-  if (binding !== undefined && isForeignOneShot(messages, binding)) {
-    // Ignore, never delete: the main conversation stays bound for its own turns.
-    return { binding: undefined, compactionNotice: undefined, foreignOneShot: true }
-  }
-
-  // If a live run already owns this session and has named an agy conversation,
-  // adopt it before prompt assembly. A tool-cut or caller abort used to drop
-  // that id entirely, so the next hop started a brand new conversation with a
-  // digest-only prompt (issue #35). The live run must belong to the SAME
-  // account: a conversation id from account A's isolated HOME does not exist
-  // under account B, and adopting it there produced "conversation not found".
+  if (binding !== undefined && isForeignOneShot(messages, binding)) return { binding: undefined, compactionNotice: undefined, foreignOneShot: true }
   if (binding === undefined && !isAux && sessionKey !== '') {
     const live = deps.getActiveRun(sessionKey)
-    const liveCid = live !== undefined && !live.isSettled && (live.accountHome ?? '') === (account?.dir ?? '')
-      ? live.conversationId
-      : null
+    const liveCid = live && !live.isSettled && (live.accountHome ?? '') === (account?.dir ?? '') ? live.conversationId : null
     if (liveCid) {
-      binding = {
-        conversationId: liveCid,
-        lastMessageCount: Math.max(0, lastAssistantIdx + 1),
-        updatedAt: Date.now(),
-        model: activeModel === '' ? cfg.defaultModel : activeModel,
-      }
+      binding = { conversationId: liveCid, lastMessageCount: Math.max(0, lastAssistantIdx + 1), updatedAt: Date.now(), model: activeModel || cfg.defaultModel }
     }
   }
-
-  // Model switch detection: drop stale agy conversation binding only when the
-  // normalized underlying model slug actually changed (avoids busting Google
-  // prompt cache on effort-only or alias-only variations).
-  if (
-    persistBinding &&
-    binding !== undefined &&
-    binding.model &&
-    resolveModelSlug(binding.model) !== resolveModelSlug(currentModel)
-  ) {
+  if (binding?.model && resolveModelSlug(binding.model) !== resolveModelSlug(currentModel)) {
     if (sessionAccountKey !== '') deps.store.delete(sessionAccountKey)
     clearStaleFamilyModelBindings(deps.store, bindingKey, currentModel, account)
     binding = undefined
   }
-
-  // Compaction detection (ADR-013): If DSH compacted history or cleared earlier
-  // turns, messages.length drops significantly below the recorded watermark.
-  // Invalidate the stale agy conversation binding so a clean agy session is
-  // started and seeded with the compacted summary. Minor fluctuations (e.g.
-  // 1-2 messages removed by telemetry filtering) should NOT invalidate the
-  // binding, but simply update the watermark.
   const lastCompactedAt = sessionKey ? deps.recentlyCompactedSessions.get(sessionKey) : undefined
   const now = Date.now()
-  // Every branch requires the artifact, not just a short list (issue #275).
-  const isCompacted = binding !== undefined && hasCompactionArtifact(messages) &&
-    (!lastCompactedAt || now - lastCompactedAt > 60_000) &&
-    detectCompaction(binding, messages)
-  let compactionNotice: CompactionNotice | undefined = undefined
-  if (persistBinding && binding !== undefined && isCompacted) {
-    const beforeTokens = typeof binding.lastInputTokens === 'number' && binding.lastInputTokens > 0
-      ? binding.lastInputTokens
-      : Math.round(binding.lastMessageCount * 750)
-    const items = Math.max(1, binding.lastMessageCount - messages.length)
-    let extractedSummary: string | undefined = undefined
+  let compactionNotice: CompactionNotice | undefined
+  if (binding !== undefined && hasCompactionArtifact(messages) && (!lastCompactedAt || now - lastCompactedAt > 60_000) && detectCompaction(binding, messages)) {
+    const beforeTokens = typeof binding.lastInputTokens === 'number' && binding.lastInputTokens > 0 ? binding.lastInputTokens : Math.round(binding.lastMessageCount * 750)
+    let summary: string | undefined
     for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i]
-      if (!msg) continue
-      const txt = textOf(msg)
-      const m = /<compacted-summary>([\s\S]*?)<\/compacted-summary>/i.exec(txt)
-      if (m && m[1]) {
-        extractedSummary = m[1].trim()
-        break
-      }
+      const m = messages[i] ? COMPACTION_EXTRACT_RE.exec(textOf(messages[i]!)) : null
+      if (m?.[1]) { summary = m[1].trim(); break }
     }
-    compactionNotice = {
-      beforeTokens,
-      afterTokens: 0,
-      items,
-      ...(extractedSummary ? { summary: extractedSummary } : {}),
-    }
+    compactionNotice = { beforeTokens, afterTokens: 0, items: Math.max(1, binding.lastMessageCount - messages.length), ...(summary ? { summary } : {}) }
     if (sessionKey) {
       deps.recentlyCompactedSessions.set(sessionKey, now)
       if (deps.recentlyCompactedSessions.size > 200) {
-        for (const [k, t] of deps.recentlyCompactedSessions) {
-          if (now - t > 120_000) deps.recentlyCompactedSessions.delete(k)
-        }
+        for (const [k, t] of deps.recentlyCompactedSessions) if (now - t > 120_000) deps.recentlyCompactedSessions.delete(k)
       }
-      for (const k of Object.keys(deps.store.all())) {
-        if (k === sessionKey || k.startsWith(sessionKey + ':')) {
-          deps.store.delete(k)
-        }
-      }
-    } else if (sessionAccountKey !== '') {
-      deps.store.delete(sessionAccountKey)
-    }
+      for (const k of Object.keys(deps.store.all())) if (k === sessionKey || k.startsWith(sessionKey + ':')) deps.store.delete(k)
+    } else if (sessionAccountKey !== '') deps.store.delete(sessionAccountKey)
     binding = undefined
   }
-  // No watermark update on a non-compaction shrink (issue #273): lowering it
-  // raises the compaction threshold forever and pins an oversized conversation.
-
   return { binding, compactionNotice }
 }

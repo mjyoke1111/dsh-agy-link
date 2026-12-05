@@ -1,11 +1,3 @@
-// Span driving — map one RunRecording span onto StreamChunks.
-//
-// A "span" is one DSH model call: it consumes a recording's events from a
-// message-derived cursor and stops at the next cut point (a completed tool
-// step), emitting native tool-call blocks + reasoning deltas. Extracted from
-// AgyAdapter so the recording→chunk mapping can be tested and reasoned about
-// without the spawn/parse/finalize machinery. Behavior is byte-for-byte the
-// same as the former private methods on the adapter.
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { Err, type AgyEvent } from '../common/types.ts'
 import type { CompactionNotice } from '../common/compaction.ts'
@@ -17,325 +9,181 @@ import { getGitHeadContentAsync, unwrapMcpTool } from '../host/mirror-tool.ts'
 import type { GoalContext } from '../host/dsh-goal.ts'
 import { NO_BRIDGE_TOOLS, type BridgeToolSupport } from '../host/host-tools.ts'
 
-/** What the span driver needs from the adapter (nothing more). */
+const RE_WS = /\s+/g
+const WRITE_TOOLS = new Set(['write_to_file', 'write_file', 'create_file'])
+const brief = (s: string): string => { const f = s.trim().replace(RE_WS, ' '); return f.length > 300 ? f.slice(0, 300) + '...' : f }
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
 export interface SpanDeps {
-  /** Recordings shared with the agy_tool mirror (native tool-card mirroring). */
   runs: RunRegistry
-  /** Base URL of the media route, e.g. http://127.0.0.1:PORT/plugins/agy-link/media */
   getMediaBaseUrl?: () => string | null
-  /** Live check that `agy_tool` is currently registered & visible to `sessionId`. */
   isMirrorToolAvailable?: (sessionId?: string) => boolean
-  /** Live goal check so turn-end completion skips goals already transitioned via MCP. */
   sessionGoal?: (sessionId: string) => { goalId: string; revision: number } | null | undefined
 }
 
 class ChunkQueue {
   private chunks: StreamChunk[] = []
+  private head = 0
   private wake: (() => void) | null = null
   private closed = false
   yieldedFinish = false
 
-  push(ch: StreamChunk): void {
-    this.chunks.push(ch)
-    this.wake?.()
-    this.wake = null
-  }
-
-  dropUnconsumedFinish(): void {
-    this.chunks = this.chunks.filter((ch) => ch.type !== 'finish')
-  }
-
-  close(): void {
-    this.closed = true
-    this.wake?.()
-    this.wake = null
-  }
+  push(ch: StreamChunk): void { this.chunks.push(ch); this.wake?.(); this.wake = null }
+  dropUnconsumedFinish(): void { this.chunks = this.chunks.slice(this.head).filter((ch) => ch.type !== 'finish'); this.head = 0 }
+  close(): void { this.closed = true; this.wake?.(); this.wake = null }
 
   async *drain(): AsyncIterable<StreamChunk> {
     for (;;) {
-      while (this.chunks.length > 0) {
-        const ch = this.chunks.shift()
-        if (ch !== undefined) {
-          if (ch.type === 'finish') this.yieldedFinish = true
-          yield ch
-        }
+      while (this.head < this.chunks.length) {
+        const ch = this.chunks[this.head++]!
+        if (this.head >= 64 && this.head * 2 >= this.chunks.length) { this.chunks = this.chunks.slice(this.head); this.head = 0 }
+        if (ch.type === 'finish') this.yieldedFinish = true
+        yield ch
       }
+      this.chunks.length = 0; this.head = 0
       if (this.closed) return
-      await new Promise<void>((resolve) => {
-        this.wake = resolve
-      });
+      await new Promise<void>((resolve) => { this.wake = resolve })
     }
   }
 }
 
-function brief(s: string): string {
-  const flat = s.trim().replace(/\s+/g, ' ')
-  return flat.length > 300 ? flat.slice(0, 300) + '...' : flat
-}
-
-/**
- * The conversation id a recorded event belongs to: the recording's bound
- * conversation if any, else the event's own `conversation_id` (top level or in
- * `step_update`). Used to look the step's full args/thoughts up in agy's DB.
- */
 function activeConversationId(rec: RunRecording, ev: AgyEvent): string | null {
-  if ('conversationId' in ev && typeof ev.conversationId === 'string' && ev.conversationId !== '') {
-    return rec.conversationId ?? ev.conversationId
-  }
-  const rawObj = 'raw' in ev && ev.raw && typeof ev.raw === 'object' ? (ev.raw as Record<string, unknown>) : null
-  const stepUpdate = rawObj?.step_update && typeof rawObj.step_update === 'object' ? (rawObj.step_update as Record<string, unknown>) : null
-  return (
-    rec.conversationId ??
-    (typeof rawObj?.conversation_id === 'string' ? rawObj.conversation_id : null) ??
-    (typeof stepUpdate?.conversation_id === 'string' ? stepUpdate.conversation_id : null)
-  )
+  if ('conversationId' in ev && typeof ev.conversationId === 'string' && ev.conversationId !== '') return rec.conversationId ?? ev.conversationId
+  const raw = 'raw' in ev && ev.raw && typeof ev.raw === 'object' ? (ev.raw as Record<string, unknown>) : null
+  const su = raw?.step_update && typeof raw.step_update === 'object' ? (raw.step_update as Record<string, unknown>) : null
+  return rec.conversationId ?? (typeof raw?.conversation_id === 'string' ? raw.conversation_id : null) ?? (typeof su?.conversation_id === 'string' ? su.conversation_id : null)
 }
 
-/**
- * Resolve this event's thought text from agy's conversation DB (print mode
- * strips thought text from the stream). A still-empty thinking step is queued
- * in `pendingThoughtSteps` and retried on a later event.
- */
-async function resolveEventThought(
-  rec: RunRecording,
-  ev: AgyEvent,
-  i: number,
-  resolvedThoughts: Map<number, string>,
-  pendingThoughtSteps: Map<number, string>,
-): Promise<void> {
-  const recordedThought = rec.getThoughts(i)
-  if (recordedThought !== undefined) {
-    resolvedThoughts.set(i, recordedThought)
-    return
-  }
+async function resolveEventThought(rec: RunRecording, ev: AgyEvent, i: number, resolved: Map<number, string>, pending: Map<number, string>): Promise<void> {
+  const recorded = rec.getThoughts(i)
+  if (recorded !== undefined) { resolved.set(i, recorded); return }
   if (ev.kind !== 'step') return
-  const activeConvId = activeConversationId(rec, ev)
+  const cid = activeConversationId(rec, ev)
   const stepIdx = parseInt(ev.stepKey, 10)
-  if (activeConvId === null || !Number.isFinite(stepIdx)) return
+  if (cid === null || !Number.isFinite(stepIdx)) return
   try {
-    let th = await readStepThoughts(activeConvId, stepIdx, rec.accountHome)
+    let th = await readStepThoughts(cid, stepIdx, rec.accountHome)
     if (th === null && (ev.state === 'DONE' || (ev.usage?.thinking_tokens ?? 0) > 0 || ev.stepKind === 'thinking')) {
-      await new Promise((r) => setTimeout(r, 60))
-      th = await readStepThoughts(activeConvId, stepIdx, rec.accountHome)
-      if (th === null) {
-        await new Promise((r) => setTimeout(r, 100))
-        th = await readStepThoughts(activeConvId, stepIdx, rec.accountHome)
-      }
+      await sleep(60); th = await readStepThoughts(cid, stepIdx, rec.accountHome)
+      if (th === null) { await sleep(100); th = await readStepThoughts(cid, stepIdx, rec.accountHome) }
     }
-    if (th !== null && th.trim() !== '') {
-      resolvedThoughts.set(i, th)
-      rec.setThoughts(i, th)
-    } else if ((ev.usage?.thinking_tokens ?? 0) > 0 || ev.stepKind === 'thinking') {
-      pendingThoughtSteps.set(i, ev.stepKey)
-    }
-  } catch {
-    // DB read failure is non-fatal; fallback to token annotation.
-  }
+    if (th && th.trim() !== '') { resolved.set(i, th); rec.setThoughts(i, th) }
+    else if ((ev.usage?.thinking_tokens ?? 0) > 0 || ev.stepKind === 'thinking') pending.set(i, ev.stepKey)
+  } catch {}
 }
 
-/** Retry thought steps that were still empty when first seen. */
-async function resolvePendingThoughts(
-  rec: RunRecording,
-  ev: AgyEvent,
-  resolvedThoughts: Map<number, string>,
-  pendingThoughtSteps: Map<number, string>,
-): Promise<void> {
-  const activeConvId = activeConversationId(rec, ev)
-  if (activeConvId === null) return
-  for (const [prevI, prevStepKey] of Array.from(pendingThoughtSteps.entries())) {
-    const prevStepIdx = parseInt(prevStepKey, 10)
-    if (!Number.isFinite(prevStepIdx)) continue
+async function resolvePendingThoughts(rec: RunRecording, ev: AgyEvent, resolved: Map<number, string>, pending: Map<number, string>): Promise<void> {
+  const cid = activeConversationId(rec, ev)
+  if (cid === null) return
+  for (const [prevI, prevKey] of Array.from(pending.entries())) {
+    const idx = parseInt(prevKey, 10)
+    if (!Number.isFinite(idx)) continue
     try {
-      const th = await readStepThoughts(activeConvId, prevStepIdx, rec.accountHome)
-      if (th !== null && th.trim() !== '') {
-        resolvedThoughts.set(prevI, th)
-        rec.setThoughts(prevI, th)
-        pendingThoughtSteps.delete(prevI)
-      }
-    } catch {
-      // non-fatal
-    }
+      const th = await readStepThoughts(cid, idx, rec.accountHome)
+      if (th && th.trim() !== '') { resolved.set(prevI, th); rec.setThoughts(prevI, th); pending.delete(prevI) }
+    } catch {}
   }
 }
 
-/**
- * Resolve a tool step's FULL args from agy's DB (agy's stream output strips
- * CodeContent/TargetContent/ReplacementContent via filterToolParameters), and,
- * for write/create tools, seed old content from git HEAD so diff cards render.
- */
-async function resolveEventToolArgs(
-  rec: RunRecording,
-  ev: AgyEvent,
-  i: number,
-  resolved: Map<number, Record<string, unknown>>,
-): Promise<void> {
+async function resolveEventToolArgs(rec: RunRecording, ev: AgyEvent, i: number, resolved: Map<number, Record<string, unknown>>): Promise<void> {
   if (!(ev.kind === 'step' && ev.stepKind === 'tool' && ev.tool)) return
-  const activeConvId = activeConversationId(rec, ev)
+  const cid = activeConversationId(rec, ev)
   const stepIdx = parseInt(ev.stepKey, 10)
-  if (activeConvId !== null && Number.isFinite(stepIdx)) {
+  if (cid !== null && Number.isFinite(stepIdx)) {
     try {
-      let full = await readFullToolArgs(activeConvId, stepIdx, rec.accountHome)
-      if (full === null) {
-        await new Promise((r) => setTimeout(r, 50))
-        full = await readFullToolArgs(activeConvId, stepIdx, rec.accountHome)
-      }
-      if (full !== null && full.args !== undefined) {
-        resolved.set(i, full.args)
-        rec.setFullArgs(i, full.args)
-      }
-    } catch {
-      // DB read failure is non-fatal; stream args still render.
-    }
+      let full = await readFullToolArgs(cid, stepIdx, rec.accountHome)
+      if (full === null) { await sleep(50); full = await readFullToolArgs(cid, stepIdx, rec.accountHome) }
+      if (full?.args !== undefined) { resolved.set(i, full.args); rec.setFullArgs(i, full.args) }
+    } catch {}
   }
-  // For write_to_file / create_file: if old content is not already present, resolve from git HEAD
   const unwrapped = unwrapMcpTool(ev.tool.name, resolved.get(i) ?? ev.tool.args)
-  const toolName = unwrapped.tool
-  if (toolName === 'write_to_file' || toolName === 'write_file' || toolName === 'create_file') {
-    const currentArgs = unwrapped.input
-    const targetFile = (currentArgs.TargetFile ?? currentArgs.target_file ?? currentArgs.path ?? currentArgs.AbsolutePath) as string | undefined
-    if (targetFile && typeof targetFile === 'string' && !currentArgs.oldText && !currentArgs.old_string && !currentArgs.TargetContent) {
-      const head = await getGitHeadContentAsync(targetFile)
-      if (head !== null) {
-        const updated = { ...currentArgs, old_string: head }
-        resolved.set(i, updated)
-        rec.setFullArgs(i, updated)
-      }
-    }
+  if (!WRITE_TOOLS.has(unwrapped.tool)) return
+  const a = unwrapped.input
+  const targetFile = (a.TargetFile ?? a.target_file ?? a.path ?? a.AbsolutePath) as string | undefined
+  if (typeof targetFile === 'string' && targetFile && !a.oldText && !a.old_string && !a.TargetContent) {
+    const head = await getGitHeadContentAsync(targetFile)
+    if (head !== null) { const updated = { ...a, old_string: head }; resolved.set(i, updated); rec.setFullArgs(i, updated) }
   }
 }
 
 export async function* driveSpan(
-  deps: SpanDeps,
-  rec: RunRecording,
-  from: number,
-  cutOnTool: boolean,
-  useCodeWrapper: boolean,
-  goalContext?: GoalContext | null,
-  tools: BridgeToolSupport = NO_BRIDGE_TOOLS,
-  signal?: AbortSignal,
-  compactionNotice?: CompactionNotice,
-  skipDbEnrichment = false,
-  sessionId?: string,
+  deps: SpanDeps, rec: RunRecording, from: number, cutOnTool: boolean, useCodeWrapper: boolean,
+  goalContext?: GoalContext | null, tools: BridgeToolSupport = NO_BRIDGE_TOOLS, signal?: AbortSignal,
+  compactionNotice?: CompactionNotice, skipDbEnrichment = false, sessionId?: string,
 ): AsyncIterable<StreamChunk> {
   if (signal?.aborted) {
-    rec.markAbortRequested()
-    rec.requestAbort?.()
-    yield {
-      type: 'finish',
-      reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } },
-    }
+    rec.markAbortRequested(); rec.requestAbort?.()
+    yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } } }
     return
   }
-  // A span can wait hours for a wedged agy tool step. Pin the recording for
-  // its whole lifetime so the shared registry can never evict a run whose
-  // mirror calls are still queued behind that cut, and refresh its recency
-  // on the way out so the agy_tool dispatch that follows the final cut
-  // still resolves (flash-blast incident, 2026-10-10).
-  deps.runs.remember(rec)
-  deps.runs.pin(rec.runId)
+  deps.runs.remember(rec); deps.runs.pin(rec.runId)
   try {
     yield* driveSpanBody(deps, rec, from, cutOnTool, useCodeWrapper, goalContext, tools, signal, compactionNotice, skipDbEnrichment, sessionId)
   } finally {
-    deps.runs.unpin(rec.runId)
-    deps.runs.remember(rec)
+    deps.runs.unpin(rec.runId); deps.runs.remember(rec)
   }
 }
 
-/** Body of {@link driveSpan}: map recorded events until the span finishes. */
 export async function* driveSpanBody(
-  deps: SpanDeps,
-  rec: RunRecording,
-  from: number,
-  cutOnTool: boolean,
-  useCodeWrapper: boolean,
-  goalContext?: GoalContext | null,
-  tools: BridgeToolSupport = NO_BRIDGE_TOOLS,
-  signal?: AbortSignal,
-  compactionNotice?: CompactionNotice,
-  skipDbEnrichment = false,
-  sessionId?: string,
+  deps: SpanDeps, rec: RunRecording, from: number, cutOnTool: boolean, useCodeWrapper: boolean,
+  goalContext?: GoalContext | null, tools: BridgeToolSupport = NO_BRIDGE_TOOLS, signal?: AbortSignal,
+  compactionNotice?: CompactionNotice, skipDbEnrichment = false, sessionId?: string,
 ): AsyncIterable<StreamChunk> {
   const queue = new ChunkQueue()
-  // Resolve FULL tool args and thoughts from the agy conversation DB.
   const resolved = new Map<number, Record<string, unknown>>()
   const resolvedThoughts = new Map<number, string>()
   const mapper = new EventMapper({
-    runId: rec.runId,
-    cutOnTool,
-    ...(deps.isMirrorToolAvailable === undefined
-      ? {}
-      : { canCutOnTool: () => cutOnTool && deps.isMirrorToolAvailable!(sessionId) }),
-    initialSawText: rec.sawTextBefore(from),
-    useCodeWrapper,
-    usage: rec,
-    resolvedFullArgs: resolved,
-    resolvedThoughts,
-    mediaBaseUrl: deps.getMediaBaseUrl?.() ?? undefined,
-    goalContext,
-    ...(deps.sessionGoal === undefined || sessionId === undefined || sessionId === ''
-      ? {}
-      : {
-          resolveGoalContext: () => {
-            const live = deps.sessionGoal!(sessionId)
-            if (live === undefined) return goalContext ?? null
-            return live === null ? null : { goalId: live.goalId, revision: live.revision }
-          },
-        }),
-    supportsGoalUpdate: tools.goalUpdate,
-    supportsPlanExit: tools.planExit,
-    supportsAskUser: tools.askUser,
+    runId: rec.runId, cutOnTool,
+    ...(deps.isMirrorToolAvailable ? { canCutOnTool: () => cutOnTool && deps.isMirrorToolAvailable!(sessionId) } : {}),
+    initialSawText: rec.sawTextBefore(from), useCodeWrapper, usage: rec, resolvedFullArgs: resolved, resolvedThoughts,
+    mediaBaseUrl: deps.getMediaBaseUrl?.() ?? undefined, goalContext,
+    ...(deps.sessionGoal && sessionId ? {
+      resolveGoalContext: () => {
+        const live = deps.sessionGoal!(sessionId)
+        return live === undefined ? (goalContext ?? null) : live === null ? null : { goalId: live.goalId, revision: live.revision }
+      },
+    } : {}),
+    supportsGoalUpdate: tools.goalUpdate, supportsPlanExit: tools.planExit, supportsAskUser: tools.askUser,
     compactionNotice: from === 0 ? compactionNotice : undefined,
   })
   let abortedLocally = false
   const onAbort = () => {
     if (abortedLocally) return
-    abortedLocally = true
-    rec.markAbortRequested()
-    rec.requestAbort?.()
+    abortedLocally = true; rec.markAbortRequested(); rec.requestAbort?.()
     if (!queue.yieldedFinish) {
       if (!mapper.isFinished) {
         for (const ch of mapper.emitFailure('aborted', 'ABORTED', 'aborted by caller')) queue.push(ch)
       } else {
         queue.dropUnconsumedFinish()
-        queue.push({
-          type: 'finish',
-          reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } },
-        })
+        queue.push({ type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } } })
       }
     }
     queue.close()
   }
   signal?.addEventListener('abort', onAbort, { once: true })
   if (signal?.aborted) onAbort()
-
   void (async () => {
     let i = from
-    const pendingThoughtSteps = new Map<number, string>()
+    const pendingThoughts = new Map<number, string>()
     try {
       for await (const ev of rec.eventsFrom(from)) {
         if (abortedLocally || signal?.aborted) break
         if (!skipDbEnrichment) {
-          await resolveEventThought(rec, ev, i, resolvedThoughts, pendingThoughtSteps)
-          if (pendingThoughtSteps.size > 0) {
-            await resolvePendingThoughts(rec, ev, resolvedThoughts, pendingThoughtSteps)
-          }
+          await resolveEventThought(rec, ev, i, resolvedThoughts, pendingThoughts)
+          if (pendingThoughts.size > 0) await resolvePendingThoughts(rec, ev, resolvedThoughts, pendingThoughts)
           await resolveEventToolArgs(rec, ev, i, resolved)
         }
         if (abortedLocally || signal?.aborted) break
         for (const ch of mapper.map(ev, i)) queue.push(ch)
         i++
-        if (mapper.isFinished) {
-          rec.lastCutIndex = i - 1
-          break
-        }
+        if (mapper.isFinished) { rec.lastCutIndex = i - 1; break }
       }
       if (!mapper.isFinished && !abortedLocally && !signal?.aborted) {
         const f = rec.failureInfo
-        if (f !== null) {
-          for (const ch of mapper.emitFailure(f.kind, f.code, f.message, f.retryAfterMs)) queue.push(ch)
-        } else {
-          for (const ch of mapper.emitFailure('error', Err.INVALID_OUTPUT, 'agy stream ended without a result event')) queue.push(ch)
-        }
+        const chunks = f !== null
+          ? mapper.emitFailure(f.kind, f.code, f.message, f.retryAfterMs)
+          : mapper.emitFailure('error', Err.INVALID_OUTPUT, 'agy stream ended without a result event')
+        for (const ch of chunks) queue.push(ch)
       }
     } catch (err) {
       if (!abortedLocally && !signal?.aborted) {
@@ -344,9 +192,5 @@ export async function* driveSpanBody(
     }
     queue.close()
   })()
-  try {
-    yield* queue.drain()
-  } finally {
-    signal?.removeEventListener('abort', onAbort)
-  }
+  try { yield* queue.drain() } finally { signal?.removeEventListener('abort', onAbort) }
 }

@@ -4,7 +4,8 @@ import { CONTEXT_FILE_TTL_MS, writeContextTransferFile } from './context-transfe
 import { trimToUtf8Bytes, utf8Bytes } from './prompt-text.ts'
 import { findSdkBlocks, systemPrefix, systemPrefixBudget, type SystemDelta } from './system-budget.ts'
 
-/** Keep both ends on UTF-8 boundaries, including introductory and closing policy. */
+const RE_PARA_SPLIT = /(\n[ \t]*\r?\n)/
+
 function previewWithReference(text: string, pointer: string, room: number): string {
   const half = Math.floor(Math.max(0, room) / 2)
   if (!half) return pointer
@@ -20,21 +21,19 @@ export async function deliverSystemPrompt(
 ): Promise<{ prompt: string; expiresAt?: number }> {
   let expiresAt = delta.nextPrefixFilesExpireAt
   if (expiresAt && !stagedDirs.includes(defaultContextTransferDir())) stagedDirs.push(defaultContextTransferDir())
-  async function archive(body: string): Promise<string> {
+  const archive = async (body: string): Promise<string> => {
     expiresAt ??= Date.now() + CONTEXT_FILE_TTL_MS
-    const path = await writeContextTransferFile(sessionKey, body)
-    if (!path) throw new Error('Unable to stage the full prompt for agy. Retry after checking the context-transfer directory.')
-    const dir = dirname(path)
+    const p = await writeContextTransferFile(sessionKey, body)
+    if (!p) throw new Error('Unable to stage the full prompt for agy. Retry after checking the context-transfer directory.')
+    const dir = dirname(p)
     if (!stagedDirs.includes(dir)) stagedDirs.push(dir)
-    return path
+    return p
   }
-
   let { system, snapshots } = delta
   const fixedBytes = utf8Bytes(routing) + slashBytes
   const archiveLive = async () => 'Read and answer the complete current request in this file:\n' + await archive(live)
   if (utf8Bytes(live) + fixedBytes > maxBytes && latestUserText && latestUserText !== live && live.endsWith(latestUserText)) {
-    const preceding = live.slice(0, -latestUserText.length)
-    live = 'Earlier context for this request: ' + await archive(preceding) + '\n\n' + latestUserText
+    live = 'Earlier context for this request: ' + await archive(live.slice(0, -latestUserText.length)) + '\n\n' + latestUserText
   }
   if (utf8Bytes(live) + fixedBytes > maxBytes) live = await archiveLive()
   const budget = systemPrefixBudget(maxBytes, live, fixedBytes)
@@ -42,41 +41,29 @@ export async function deliverSystemPrompt(
   if (size() > budget) {
     for (const block of findSdkBlocks(system)) {
       if (utf8Bytes(block.text) < 1024) break
-      const path = await archive(block.text)
-      const pointer = '[PTC SDK' + (block.index ? ' — ' + block.index : '') + '; read declarations at ' + path + ']'
+      const pointer = `[PTC SDK${block.index ? ' — ' + block.index : ''}; read declarations at ${await archive(block.text)}]`
       system = system.replace(block.text, () => pointer)
       if (size() <= budget) break
     }
   }
-  if (size() > budget && snapshots.length) {
-    snapshots = ['Read the full current snapshots at ' + await archive(snapshots.join('\n\n'))]
-  }
+  if (size() > budget && snapshots.length) snapshots = ['Read the full current snapshots at ' + await archive(snapshots.join('\n\n'))]
   if (size() > budget && system) {
-    // Keep short paragraphs (typically role policy and SDK pointers) in place
-    // when a long static section on either side is what consumes the budget.
-    const paragraphs = system.split(/(\n[ \t]*\r?\n)/)
-    const large = paragraphs.map((text, index) => ({ text, index, bytes: utf8Bytes(text) }))
-      .filter(p => p.bytes > 4096).sort((a, b) => b.bytes - a.bytes)
+    const paragraphs = system.split(RE_PARA_SPLIT)
+    const large = paragraphs.map((text, index) => ({ text, index, bytes: utf8Bytes(text) })).filter((p) => p.bytes > 4096).sort((a, b) => b.bytes - a.bytes)
     for (const p of large.slice(0, 8)) {
-      const pointer = '\n[Read the complete system instructions at ' + await archive(p.text) + ']\n'
-      const available = Math.max(0, budget - size() + p.bytes - utf8Bytes(pointer))
-      paragraphs[p.index] = previewWithReference(p.text, pointer, available)
+      const pointer = `\n[Read the complete system instructions at ${await archive(p.text)}]\n`
+      paragraphs[p.index] = previewWithReference(p.text, pointer, Math.max(0, budget - size() + p.bytes - utf8Bytes(pointer)))
       system = paragraphs.join('')
       if (size() <= budget) break
     }
     if (size() > budget) {
-      const pointer = '\n[Read the complete system instructions at ' + await archive(system) + ']\n'
+      const pointer = `\n[Read the complete system instructions at ${await archive(system)}]\n`
       system = previewWithReference(system, pointer, budget - utf8Bytes(systemPrefix(pointer, snapshots)))
     }
   }
   const compose = () => routing + [systemPrefix(system, snapshots), live].filter(Boolean).join('\n\n')
-  if (utf8Bytes(compose()) + slashBytes > maxBytes) {
-    // Even the minimal prefix and the verbatim user text cannot share a single message.
-    live = await archiveLive()
-  }
+  if (utf8Bytes(compose()) + slashBytes > maxBytes) live = await archiveLive()
   const prompt = compose()
-  if (utf8Bytes(prompt) + slashBytes > maxBytes) {
-    throw new Error('agy prompt framing exceeds the single-message limit')
-  }
+  if (utf8Bytes(prompt) + slashBytes > maxBytes) throw new Error('agy prompt framing exceeds the single-message limit')
   return { prompt, expiresAt }
 }
