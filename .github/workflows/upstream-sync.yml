@@ -61,7 +61,7 @@ jobs:
           MERGE_EXIT=$?
           set -e
 
-          # Auto-resolve predictable version/lockfile conflicts using upstream base + fork SemVer
+          # Auto-resolve predictable version/lockfile and Chinese-upstream README conflicts
           UNMERGED=$(git diff --name-only --diff-filter=U)
           for f in package.json package-lock.json; do
             if echo "$UNMERGED" | grep -qx "$f"; then
@@ -69,6 +69,10 @@ jobs:
               git add "$f"
             fi
           done
+          if echo "$UNMERGED" | grep -qx "README.md"; then
+            git checkout --ours README.md
+            git add README.md
+          fi
 
           REMAINING=$(git diff --name-only --diff-filter=U)
           if [ -n "$REMAINING" ]; then

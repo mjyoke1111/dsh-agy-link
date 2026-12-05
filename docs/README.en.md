@@ -18,7 +18,7 @@
   <a href="#-install-prebuilt-release">Quick Install</a> ·
   <a href="#-versioning--upstream-sync">Versioning &amp; Sync</a> ·
   <a href="../CHANGELOG.fork.md">Fork Changelog</a> ·
-  <a href="../README.md">Main README</a> ·
+  <a href="./README.zh.md">中文文档</a> ·
   <a href="./CONFIGURATION.md">Configuration</a>
 </p>
 
