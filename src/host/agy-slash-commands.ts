@@ -3,10 +3,12 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { CommandDefinition, CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { DIRECT_AGY_SLASH_COMMANDS } from '../common/agy-slash-list.ts'
+import { getCommandCopy, resolveCommandLocale } from '../common/command-locales.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { handleGoal } from './commands/session.ts'
 import { err, ok, type CommandContext, type CommandDeps } from './commands/shared.ts'
 import { handleCompact, handleFork, handleLearn } from './commands/slash-bridge.ts'
+import { parseSwarmSubcommand, readSwarmStatus, resolveSwarmHomes } from './commands/swarm-status.ts'
 
 export { DIRECT_AGY_SLASH_COMMANDS }
 
@@ -20,6 +22,7 @@ export interface AgySlashCommandsOpts {
 interface FollowupAgentLike {
   id?: unknown
   options?: { provider?: unknown }
+  model?: { current?: () => { provider?: unknown } | undefined }
   followup?: (msg: ReturnType<typeof createUserMessage>) => void
 }
 
@@ -39,7 +42,7 @@ function toCommandContext(sub: string, rawInput: string, invocation?: CommandInv
 }
 
 function validateAgyProvider(agent: FollowupAgentLike | undefined): string | null {
-  const provider = agent?.options?.provider
+  const provider = agent?.model?.current?.()?.provider ?? agent?.options?.provider
   if (typeof provider === 'string' && provider !== '' && provider !== PROVIDER_ID) {
     // The DSH command API has no per-session menu filter, so the /a* catalog is
     // always listed. Make the mismatch self-explanatory instead of repeating a
@@ -113,7 +116,16 @@ function buildDirectSpec(
   }
 }
 
-function formatSwarmForward(raw: string, deps: CommandDeps): string {
+function formatSwarmForward(raw: string, deps: CommandDeps): string | CommandResult {
+  const sub = parseSwarmSubcommand(raw)
+  if (sub) {
+    const res = readSwarmStatus({
+      homes: resolveSwarmHomes(deps),
+      mode: sub.mode,
+      ...(sub.windowMinutes !== undefined ? { windowMinutes: sub.windowMinutes } : {}),
+    })
+    return res.ok ? ok(res.text) : err(res.text)
+  }
   const notes = ['dsh-agy-link: keep worker concurrency compact under shared credential slots.']
   if (!deps.cfg().backgroundWakeup) {
     notes.push('backgroundWakeup is off — enable `/agy wakeup on` if detached workers should auto-wake this session.')
@@ -169,8 +181,9 @@ async function handleAgoalCommand(deps: CommandDeps, invocation?: CommandInvocat
 /** Register the full `a`-prefix Antigravity command catalog (except `/atw`, owned by btw-command). */
 export function agySlashCommandDefinitions(opts: AgySlashCommandsOpts): CommandDefinition[] {
   const { deps, armForcedPlan, clearForcedPlan, planMode } = opts
+  const c = getCommandCopy(resolveCommandLocale(deps?.()?.cfg?.()?.commandLocale)).commands
   return [
-    buildDirectSpec('aplan', 'plan', 'Antigravity 只读规划模式：制定方案，本轮强制禁用写文件修改（/aplan [任务]）', '[规划目标]', false, deps, (raw, _d, inv) => {
+    buildDirectSpec('aplan', 'plan', c.aplan.description, c.aplan.hint, false, deps, (raw, _d, inv) => {
       const agent = inv?.agent as FollowupAgentLike | undefined
       if (!agent || typeof agent.followup !== 'function') {
         return err('No active DSH conversation agent is available to receive this command.')
@@ -187,33 +200,33 @@ export function agySlashCommandDefinitions(opts: AgySlashCommandsOpts): CommandD
     }),
     {
       name: 'agoal',
-      description: 'Antigravity 长程目标：创建并立即启动首轮执行，或控制 status/pause/resume/complete（/agoal <目标>）',
-      input: { hint: '<目标描述> | status | pause | resume | complete | clear', images: true },
+      description: c.agoal.description,
+      input: { hint: c.agoal.hint, images: true },
       handler: (invocation) => handleAgoalCommand(deps(), invocation),
     },
-    buildDirectSpec('agrill', 'grill-me', 'Antigravity 设计拷问（/grill-me）：在当前对话发起交互式追问对齐方案（/agrill [主题]）', '[主题或决策范围]', false, deps),
-    buildDirectSpec('aboost', 'boost', 'Antigravity 深度增强（/boost）：开启深度思考、多视角分析与严格验证（/aboost [任务]）', '[复杂任务]', false, deps),
-    buildDirectSpec('aswarm', 'swarm', 'Antigravity 蜂群协作（/swarm）：拆分并行子任务直接开跑（/aswarm <任务>）', '<任务描述>', true, deps, formatSwarmForward),
-    buildDirectSpec('ateamwork', 'teamwork', 'Antigravity 多代理协同（/teamwork）：以共享黑板协同执行大项目（/ateamwork <任务>）', '<项目任务>', true, deps),
-    buildDirectSpec('aschedule', 'schedule', 'Antigravity 定时/周期任务（/schedule）：设置计时器或定期巡检（/aschedule <指令>）', '<定时说明>', true, deps, formatScheduleForward),
-    buildDirectSpec('abrowser', 'browser', 'Antigravity 浏览器自动化（/browser）：启用网页交互、抓取与核验工作流（/abrowser <任务>）', '<网页任务>', true, deps),
-    buildDirectSpec('acmd', 'acmd', 'Antigravity 原生斜杠命令直通车（/acmd </命令 参数> | list）', '</command [args]> | list', false, deps, formatRawCmd),
+    buildDirectSpec('agrill', 'grill-me', c.agrill.description, c.agrill.hint, false, deps),
+    buildDirectSpec('aboost', 'boost', c.aboost.description, c.aboost.hint, false, deps),
+    buildDirectSpec('aswarm', 'swarm', c.aswarm.description, c.aswarm.hint, true, deps, formatSwarmForward),
+    buildDirectSpec('ateamwork', 'teamwork', c.ateamwork.description, c.ateamwork.hint, true, deps),
+    buildDirectSpec('aschedule', 'schedule', c.aschedule.description, c.aschedule.hint, true, deps, formatScheduleForward),
+    buildDirectSpec('abrowser', 'browser', c.abrowser.description, c.abrowser.hint, true, deps),
+    buildDirectSpec('acmd', 'acmd', c.acmd.description, c.acmd.hint, false, deps, formatRawCmd),
     {
       name: 'acompact',
-      description: 'Antigravity 压缩会话：生成摘要并重置 agy 会话绑定（/acompact [焦点]）',
-      input: { hint: '[保留焦点]' },
+      description: c.acompact.description,
+      input: { hint: c.acompact.hint },
       handler: (invocation) => handleCompact(deps(), toCommandContext('compact', invocation.rawInput ?? '', invocation)),
     },
     {
       name: 'afork',
-      description: 'Antigravity 会话分叉与回溯：保存/列出/切换或新开分支（/afork [list|restore <id>|<探索问题>]）',
-      input: { hint: '[list | restore <id> | 分支探索问题]' },
+      description: c.afork.description,
+      input: { hint: c.afork.hint },
       handler: (invocation) => handleFork(deps(), toCommandContext('fork', invocation.rawInput ?? '', invocation)),
     },
     {
       name: 'alearn',
-      description: 'Antigravity 经验沉淀：提炼当前会话规范并可选写入 .agents/（/alearn [--apply] [焦点]）',
-      input: { hint: '[--apply] [提炼方向]' },
+      description: c.alearn.description,
+      input: { hint: c.alearn.hint },
       handler: (invocation) => handleLearn(deps(), toCommandContext('learn', invocation.rawInput ?? '', invocation)),
     },
   ]

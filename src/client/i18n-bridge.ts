@@ -1,18 +1,9 @@
 // One translator, registered once, shared by every client module.
-//
-// The client is a set of independently installed DOM enhancers (image scanner,
-// lightbox, decision chips, mermaid, compaction, toolview cards). Most of them
-// render user-facing copy but none of them is a React component, so they cannot
-// call `useAgyTranslation()` and several have no `ctx` at all (the lightbox is
-// opened from the scanner, for instance). Rather than sprinkle a
-// `translatorFor(ctx)` copy of the same fallback logic through each module, they
-// all read the one binding established at plugin apply time.
-//
-// A module that renders before the binding exists (SSR/tests) still gets usable
-// English from `translateOr()`'s explicit fallback, so nothing renders a raw key.
-import { NS } from './locales.ts';
+import { normalizeCommandLocale, type ResolvedCommandLocale } from '../common/command-locales.ts';
+import { ALL_CLIENT_LOCALES, NS } from './locales.ts';
 
 export type Translate = (key: string, params?: Record<string, unknown>) => string;
+export type ClientLocaleOverride = ResolvedCommandLocale | null;
 
 /** Fill `{name}` placeholders in a template. */
 export function fillTemplate(template: string, params?: Record<string, unknown>): string {
@@ -20,6 +11,38 @@ export function fillTemplate(template: string, params?: Record<string, unknown>)
 }
 
 let active: Translate | null = null;
+let localeOverride: ClientLocaleOverride = null;
+const overrideListeners = new Set<() => void>();
+
+function normalizeOverride(raw: string | null | undefined): ClientLocaleOverride {
+  const norm = normalizeCommandLocale(raw);
+  return norm && norm !== 'auto' ? norm : null;
+}
+
+export function getClientLocaleOverride(): ClientLocaleOverride {
+  return localeOverride;
+}
+
+export function setClientLocaleOverride(raw: string | null | undefined): void {
+  const next = normalizeOverride(raw);
+  if (next === localeOverride) return;
+  localeOverride = next;
+  for (const fn of overrideListeners) {
+    try { fn(); } catch { /* ignore listener errors */ }
+  }
+}
+
+export function subscribeLocaleOverride(listener: () => void): () => void {
+  overrideListeners.add(listener);
+  return () => { overrideListeners.delete(listener); };
+}
+
+export function translateWithOverride(key: string, params?: Record<string, unknown>): string | null {
+  if (localeOverride === null) return null;
+  const dict = ALL_CLIENT_LOCALES[localeOverride] as Record<string, string> | undefined;
+  const template = dict?.[key];
+  return typeof template === 'string' && template !== '' ? fillTemplate(template, params) : null;
+}
 
 /**
  * Bind the plugin's locale service. Safe to call more than once (a plugin
@@ -36,11 +59,12 @@ export function bindTranslator(ctx: unknown): void {
 }
 
 /**
- * Translate a key, falling back to `fallback` (English) when no locale service is
- * bound or the key is missing. The fallback is the source of truth for copy that
- * must never render as a bare key.
+ * Translate a key, honoring any explicit plugin language override first, then
+ * the bound host locale, then `fallback` (English).
  */
 export function translateOr(key: string, fallback: string, params?: Record<string, unknown>): string {
+  const overridden = translateWithOverride(key, params);
+  if (overridden !== null) return overridden;
   if (active !== null) {
     try {
       const value = active(key, params);
@@ -52,7 +76,8 @@ export function translateOr(key: string, fallback: string, params?: Record<strin
   return fillTemplate(fallback, params);
 }
 
-/** Test/reset seam: drop the binding. */
+/** Test/reset seam: drop the binding and override. */
 export function resetTranslatorForTest(): void {
   active = null;
+  localeOverride = null;
 }

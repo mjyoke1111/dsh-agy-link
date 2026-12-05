@@ -36,8 +36,10 @@ function uiAndCommandFlags(cfg: ReturnType<HostServices['getConfig']>) {
     builtInMediaPreviewOnly: cfg.builtInMediaPreviewOnly,
     poolWideCatalog: cfg.poolWideCatalog,
     btwEnabled: cfg.btwEnabled,
+    btwInline: Boolean(cfg.btwInline),
     slashCommandsEnabled: cfg.slashCommandsEnabled,
     tslEnabled: cfg.tslEnabled,
+    commandLocale: cfg.commandLocale ?? 'auto',
   }
 }
 

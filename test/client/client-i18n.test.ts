@@ -73,8 +73,8 @@ test('native-contract locale lifecycle registers, publishes switches, falls back
   // or accessing ctx.locale throws before any fallback can run.
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale'])
   plugin.apply(ctx)
-  assert.deepEqual([...catalog.keys()], ['zh', 'en', 'pt-BR', 'es'])
-  assert.equal(dictionaries.size, 4)
+  assert.deepEqual([...catalog.keys()], ['zh', 'en', 'pt-BR', 'es', 'ja', 'ko', 'fr', 'de', 'ru', 'hi', 'bn', 'ar'])
+  assert.equal(dictionaries.size, 12)
   // conversation.session.header.actions + settings.section + plugins.bundle.config
   // + plugins.row.config + agy_tool + run_code toolviews
   // + conversation.chat.node(agy-translation) + conversation.chat.assistant-actions

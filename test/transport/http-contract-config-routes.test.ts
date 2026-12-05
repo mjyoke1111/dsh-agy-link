@@ -294,3 +294,32 @@ test('issue #225: scheduleReleaseSeconds is settable as a whole number 0..600 an
     else process.env.DSH_AGY_SCHEDULE_RELEASE_SECONDS = saved
   }
 })
+
+test('btwInline is settable (boolean) via config route and reported by status', async () => {
+  const writes: Array<[string, unknown]> = []
+  const s = setup({ setOverride: (k: string, v: unknown) => { writes.push([k, v]) } })
+  const route = s.route('/plugins/agy-link/config')
+  const okRes = await invoke(route, fakeReq('POST', '/', { key: 'btwInline', value: true }))
+  assert.equal(okRes.status(), 200)
+  assert.deepEqual(writes, [['btwInline', true]])
+  const badRes = await invoke(route, fakeReq('POST', '/', { key: 'btwInline', value: 'yes' }))
+  assert.equal(badRes.status(), 400)
+  assert.deepEqual(badRes.json(), { error: 'btwInline must be a boolean' })
+  const status = await invoke(s.route('/plugins/agy-link/status'), fakeReq('GET'))
+  assert.equal((status.json() as Record<string, unknown>).btwInline, false)
+})
+
+test('commandLocale is settable (auto/en/zh/es/pt-BR) via config route and exposed by status', async () => {
+  const writes: Array<[string, unknown]> = []
+  const s = setup({ setOverride: (k: string, v: unknown) => { writes.push([k, v]) } })
+  const route = s.route('/plugins/agy-link/config')
+  for (const loc of ['auto', 'en', 'zh', 'es', 'pt-BR']) {
+    const res = await invoke(route, fakeReq('POST', '/', { key: 'commandLocale', value: loc }))
+    assert.equal(res.status(), 200, `expected 200 for ${loc}`)
+  }
+  const bad = await invoke(route, fakeReq('POST', '/', { key: 'commandLocale', value: 'klingon' }))
+  assert.equal(bad.status(), 400)
+  assert.match(String((bad.json() as { error?: string }).error ?? ''), /commandLocale/)
+  const status = await invoke(s.route('/plugins/agy-link/status'), fakeReq('GET'))
+  assert.equal((status.json() as Record<string, unknown>).commandLocale, 'auto')
+})

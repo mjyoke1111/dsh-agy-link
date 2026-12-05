@@ -1,6 +1,7 @@
 // Plugin identity, the user-facing config shape, and its defaults.
 
 import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN, type FallbackModelDef } from '../model-lineup.ts'
+import type { CommandLocaleSetting } from '../command-locales.ts'
 
 export const PROVIDER_ID = 'antigravity'
 export const PLUGIN_ID = 'agy-link'
@@ -12,7 +13,6 @@ export type AgyTransportMode = 'cli' | 'acp'
 
 export type WarmupWindowMode = 'weekly' | '5h' | 'both'
 export type TranslateDisplayMode = 'card' | 'replace'
-
 
 export interface PluginConfig {
   enabled: boolean
@@ -379,19 +379,16 @@ export interface PluginConfig {
   /** Extra attempts after a retryable image failure (default 1). */
   imageRetries: number
   // ---- `/btw` side questions ----
-  /** Model used for `/btw` side questions (`''` = auto: `defaultModel` → Gemini 4 Hydrogen → Gemini Flash). */
-  /** Register the `/agy-btw` side-question command at all (default true). Off needs a restart. */
+  /** Register `/atw` (default true; restart required) and optional inline output mode (mobile). */
   btwEnabled: boolean
+  btwInline: boolean
   btwModel: string
   /** Reasoning effort for `/btw` side questions (default `'medium'` for balanced quality and speed). */
   btwEffort: string
-  // ---- `/a*` shortcut commands ----
-  /** Register the top-level `/a*` shortcut family (`/aplan`, `/agoal`, `/acmd`, …) at all (default true).
-   *  `/agy` itself always stays. Off needs a restart. */
+  /** Register `/a*` shortcuts and `/tsl` (defaults true; restart required) and command menu locale (`auto` -> `en`). */
   slashCommandsEnabled: boolean
-  /** Register the `/tsl` plain-language translation command (default true). Automatic and
-   *  button-triggered translation keep working without it. Off needs a restart. */
   tslEnabled: boolean
+  commandLocale: CommandLocaleSetting
   /**
    * Wake idle DSH sessions across turns when an agy `schedule` timer,
    * detached background task/subagent, or persistent ACP update finishes
@@ -586,10 +583,12 @@ export function defaultConfig(): PluginConfig {
     imageOutputDir: '',
     imageRetries: 1,
     btwEnabled: true,
+    btwInline: false,
     btwModel: '',
     btwEffort: 'medium',
     slashCommandsEnabled: true,
     tslEnabled: true,
+    commandLocale: 'auto',
     backgroundWakeup: false,
     backgroundWakeupTtlMinutes: 30,
     backgroundWakeupMaxPerSession: 12,
