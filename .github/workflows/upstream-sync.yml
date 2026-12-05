@@ -1,0 +1,150 @@
+name: Upstream Auto-Sync
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Tag and publish a GitHub Release when upstream advances'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Fetch upstream amlyczz/dsh-agy-link
+        id: fetch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/amlyczz/dsh-agy-link.git || git remote set-url upstream https://github.com/amlyczz/dsh-agy-link.git
+          git fetch upstream main --tags
+          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          UPSTREAM_VER=$(git show upstream/main:package.json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.version)")
+          echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_ver=$UPSTREAM_VER" >> "$GITHUB_OUTPUT"
+          echo "Commits behind upstream/main: $BEHIND (upstream v$UPSTREAM_VER @ $UPSTREAM_SHA)"
+
+      - name: Already up to date
+        if: steps.fetch.outputs.behind == '0'
+        run: |
+          echo "Already up to date with amlyczz/dsh-agy-link@${{ steps.fetch.outputs.upstream_sha }} (v${{ steps.fetch.outputs.upstream_ver }})." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Merge upstream and sync fork version
+        if: steps.fetch.outputs.behind != '0'
+        id: merge
+        run: |
+          set +e
+          git merge --no-commit --no-ff upstream/main
+          MERGE_EXIT=$?
+          set -e
+
+          # Auto-resolve predictable version/lockfile conflicts using upstream base + fork SemVer
+          UNMERGED=$(git diff --name-only --diff-filter=U)
+          for f in package.json package-lock.json; do
+            if echo "$UNMERGED" | grep -qx "$f"; then
+              git checkout --theirs "$f"
+              git add "$f"
+            fi
+          done
+
+          REMAINING=$(git diff --name-only --diff-filter=U)
+          if [ -n "$REMAINING" ]; then
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "files<<EOF"
+              echo "$REMAINING"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            git merge --abort
+            exit 0
+          fi
+
+          SYNC_JSON=$(node scripts/sync-upstream-version.mjs --upstream-version "${{ steps.fetch.outputs.upstream_ver }}")
+          FORK_VER=$(echo "$SYNC_JSON" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).forkVersion)")
+          git add package.json package-lock.json
+          echo "conflict=false" >> "$GITHUB_OUTPUT"
+          echo "fork_ver=$FORK_VER" >> "$GITHUB_OUTPUT"
+
+      - name: Report merge conflict without breaking main
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA="${{ steps.fetch.outputs.upstream_sha }}"
+          VER="${{ steps.fetch.outputs.upstream_ver }}"
+          FILES="${{ steps.merge.outputs.files }}"
+          TITLE="Upstream sync conflict: amlyczz/dsh-agy-link v${VER} (${SHA})"
+          BODY=$(printf "Automatic sync from \`amlyczz/dsh-agy-link@%s\` (v%s) hit merge conflicts in:\n\n\`\`\`\n%s\n\`\`\`\n\nResolve locally with:\n\`\`\`bash\ngit fetch upstream && git merge upstream/main\nnode scripts/sync-upstream-version.mjs\nnpm run verify\n\`\`\`\n" "$SHA" "$VER" "$FILES")
+          gh issue create --title "$TITLE" --body "$BODY" || true
+          echo "Merge conflict detected — opened tracking issue and kept main intact." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run full verification suite on merged tree
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict == 'false'
+        id: verify
+        continue-on-error: true
+        run: |
+          npm ci
+          npm run check
+          npm run lint:arch
+          npm run lint:budget
+          npm run build
+          npm run test:coverage
+
+      - name: Report verification failure without pushing broken main
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict == 'false' && steps.verify.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHA="${{ steps.fetch.outputs.upstream_sha }}"
+          VER="${{ steps.fetch.outputs.upstream_ver }}"
+          gh issue create \
+            --title "Upstream sync verification failed: v${VER} (${SHA})" \
+            --body "Merge of \`amlyczz/dsh-agy-link@${SHA}\` succeeded cleanly, but \`npm run verify / test:coverage\` failed. See run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" || true
+          exit 1
+
+      - name: Commit, push, and optionally release verified sync
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict == 'false' && steps.verify.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          UP_VER="${{ steps.fetch.outputs.upstream_ver }}"
+          UP_SHA="${{ steps.fetch.outputs.upstream_sha }}"
+          FORK_VER="${{ steps.merge.outputs.fork_ver }}"
+          TAG="v${FORK_VER}"
+          git commit -m "chore(sync): merge upstream v${UP_VER} (${UP_SHA}) -> ${TAG}"
+          git push origin main
+
+          CREATE_REL="${{ github.event.inputs.create_release || 'true' }}"
+          if [ "$CREATE_REL" = "true" ] && ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            TARBALL=$(npm pack --silent | tail -n 1)
+            sha256sum "$TARBALL" > SHA256SUMS.txt
+            git tag -a "$TAG" -m "dsh-agy-link ${TAG} (synced with upstream v${UP_VER})"
+            git push origin "$TAG"
+            gh release create "$TAG" "$TARBALL" SHA256SUMS.txt \
+              --title "dsh-agy-link ${TAG} (upstream v${UP_VER})" \
+              --notes "Automated verified sync with \`amlyczz/dsh-agy-link\` v${UP_VER} (\`${UP_SHA}\`), including all fork enhancements (live provider guard, read-only \`/aswarm status\` & \`/aswarm board\`, and \`btwInline\` mobile support). All CI & coverage gates passed."
+          fi
+          echo "Synced upstream v${UP_VER} -> ${TAG} successfully." >> "$GITHUB_STEP_SUMMARY"

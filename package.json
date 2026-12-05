@@ -1,6 +1,6 @@
 {
   "name": "dsh-agy-link",
-  "version": "0.6.138",
+  "version": "0.6.138-plus.1",
   "description": "Google Antigravity (agy CLI) models for DeepSeek Harness — stream Gemini/Claude/GPT-OSS subscriptions into DSH with thinking, tool activity, token usage and in-GUI Google OAuth login.",
   "type": "module",
   "license": "MIT",
@@ -100,6 +100,7 @@
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
+    "CHANGELOG.fork.md",
     "docs",
     "!docs/archive"
   ],
@@ -121,10 +122,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/amlyczz/dsh-agy-link.git"
+    "url": "git+https://github.com/mjyoke1111/dsh-agy-link.git"
   },
   "bugs": {
-    "url": "https://github.com/amlyczz/dsh-agy-link/issues"
+    "url": "https://github.com/mjyoke1111/dsh-agy-link/issues"
   },
-  "homepage": "https://github.com/amlyczz/dsh-agy-link#readme"
+  "homepage": "https://github.com/mjyoke1111/dsh-agy-link#readme"
 }
