@@ -18,6 +18,30 @@ For upstream release history, see [`CHANGELOG.md`](./CHANGELOG.md).
 
 ---
 
+## `0.6.138-plus.2` (2026-12-06) — English-First UX, Retina Assets, Swarm v2 & Open-Source Polish
+
+### Added
+- **Swarm Dashboard v2 (`src/host/commands/swarm-status.ts`)**:
+  - Exported structured `collectSwarmSnapshots()` helper with typed counts (`working`, `waiting`, `done`, `idle`, `finished`).
+  - Added header status summary counters (`Workers (3: 1 working · 1 done · 1 finished):`), `--all` multi-swarm view, and `--json` structured output across `/aswarm status`, `/aswarm board`, and `/agy swarm`.
+- **Read-Only Swarm HTTP Endpoint (`GET /plugins/agy-link/swarm`)**:
+  - Added `src/transport/http/routes/swarm.ts` wired into `src/transport/http/router.ts` supporting `?mode=status|board` and `?minutes=<n>` with full router auth protection and 6 new HTTP contract tests.
+- **English 2x Retina UI Showcase Assets (`docs/assets/*.png`)**:
+  - Replaced all 8 Chinese screenshots (`console.png`, `models-orchestrator.png`, `settings.png`, `runtime-ecosystem.png`, `model-picker.png`, `btw-dock.png`, `token-usage.png`, `context-metering.png`) with crisp 2x dark-mode English UI visuals and added `docs/assets/swarm-dashboard.png`.
+- **Open-Source Community & Attribution Scaffolding**:
+  - Added `CREDITS.md` (full MIT provenance and contributor attribution to `@amlyczz` / `amlyczz/dsh-agy-link`), `CONTRIBUTING.md`, `SECURITY.md`, English `AGENTS.md`, YAML issue templates, and an English PR checklist template.
+  - Added evergreen `dsh-agy-link-latest.tgz` release asset alongside versioned tarballs so `/releases/latest/download/dsh-agy-link-latest.tgz` never breaks across releases.
+
+### Changed
+- **End-to-End English-First Runtime Copy**:
+  - Converted hardcoded Chinese live status/thinking strings, background notices, orchestration UI panels, host command replies, image CLI copy, quota failover notices, and OAuth callback HTML across `src/features/subagent/`, `src/features/background/`, `src/features/acp/`, `src/client/orchestration/`, `src/host/`, `src/provider/`, and `src/cli/image.ts` to crisp English (preserving backward-compatible parsing for legacy logs and all 12 live UI/command locales).
+
+### Fixed
+- **EventMapper background-task filter (`src/provider/mapper/event-mapper.ts`)**: Matches both new English `[Background task · ` and legacy `[后台任务 · ` prefixes so detached task logs never leak into reasoning blocks.
+- **Upstream-sync safety (`scripts/sync-upstream-version.mjs`, `.github/workflows/upstream-sync.yml`, `release.yml`)**: Preserves current fork revision against same-version upstream updates, preserves `package.json.files` fork docs (`CHANGELOG.fork.md`, `CREDITS.md`, `SECURITY.md`), preserves English `README.md` & `docs/assets/*.png`, and verifies tag-vs-`package.json` version parity before publishing.
+
+---
+
 ## `0.6.138-plus.1` (2026-12-06) — Based on upstream `0.6.138`
 
 ### Added
@@ -26,7 +50,7 @@ For upstream release history, see [`CHANGELOG.md`](./CHANGELOG.md).
   - Displays swarm title (`swarm(action="title")`), per-worker roster names (`@worker`), lifecycle badges (`WORKING`, `WAITING`, `DONE (waiting)`, `IDLE`, `FINISHED`), step counts, last active age, `update_steps` progress, live tool activity, and chronological board posts (`post_message`).
   - Mobile-friendly plain-text layout (no wide Markdown tables) and configurable lookback window (`/aswarm status [minutes]`, `/aswarm board [minutes]`, `/agy swarm [status|board] [minutes]`).
 - **Mobile-friendly inline `/atw` delivery (`btwInline` + `--inline` / `--card`)**:
-  - Added boolean config key `btwInline` (default `false` so desktop Web keeps its floating dock unchanged), wired through `PluginConfig`, `DSH_AGY_BTW_INLINE`, `POST /plugins/agy-link/config`, `GET /plugins/agy-link/status`, Settings UI toggle, all 4 client locales (`en`, `zh`, `es`, `pt-BR`), and `docs/CONFIGURATION.md`.
+  - Added boolean config key `btwInline` (default `false` so desktop Web keeps its floating dock unchanged), wired through `PluginConfig`, `DSH_AGY_BTW_INLINE`, `POST /plugins/agy-link/config`, `GET /plugins/agy-link/status`, Settings UI toggle, all 12 client locales, and `docs/CONFIGURATION.md`.
   - Added per-invocation `--inline` and `--card` flags to `/atw` so users can override the configured mode on any individual query.
 - **12-Language Unified Live Localization (`commandLocale`)**:
   - Added full UI dictionaries, plugin metadata (`locale/*.json`), and localized slash-command descriptions/hints/help across **12 languages**: `en`, `zh`, `es`, `pt-BR`, `ja`, `ko`, `fr`, `de`, `ru`, `hi`, `bn`, `ar` (default `auto` follows system locale and defaults cleanly to English).

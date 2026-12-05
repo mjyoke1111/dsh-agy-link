@@ -18,6 +18,9 @@
   <a href="#-install-prebuilt-release">Quick Install</a> ·
   <a href="#-versioning--upstream-sync">Versioning &amp; Sync</a> ·
   <a href="./CHANGELOG.fork.md">Fork Changelog</a> ·
+  <a href="./CREDITS.md">Credits</a> ·
+  <a href="./CONTRIBUTING.md">Contributing</a> ·
+  <a href="./SECURITY.md">Security</a> ·
   <a href="./docs/README.zh.md">中文文档</a> ·
   <a href="./docs/CONFIGURATION.md">Configuration</a>
 </p>
@@ -32,9 +35,15 @@ This repository continuously tracks [**`amlyczz/dsh-agy-link`**](https://github.
 | --- | --- |
 | 🐝 **Non-Interrupting Swarm Dashboard** | Read-only `/aswarm status [minutes]`, `/aswarm board [minutes]`, and `/agy swarm [status|board] [minutes]` inspect Antigravity's on-disk brain transcripts directly — **zero ACP turns, zero `session/cancel` interruption** of running swarms. Shows swarm title, worker roster names (`@worker`), `WORKING` / `WAITING` / `DONE (waiting)` / `IDLE` / `FINISHED` badges, `update_steps` progress, live tool actions, and chronological board posts in a mobile-friendly plain-text layout. |
 | 🔀 **Live Active Provider Guard for `/a*` Shortcuts** | Fixes `validateAgyProvider` to inspect the session's live active model provider (`agent.model.current().provider`) before falling back to startup `options.provider`. Switching a session mid-flight into Antigravity now works seamlessly with `/aswarm`, `/aplan`, `/aboost`, `/agrill`, `/aschedule`, `/abrowser`, `/ateamwork`, and `/acmd`. |
-| 📱 **Mobile-Friendly Inline `/atw` Mode (`btwInline`)** | Opt-in `btwInline: true` (`DSH_AGY_BTW_INLINE=1`, Settings toggle across all 4 locales) prints `/atw` side answers directly in command output so **DSH Go native mobile** users see answers cleanly without losing desktop Web's floating dock (default `false`). Supports per-call `/atw --inline <q>` and `/atw --card <q>` overrides. |
+| 📱 **Mobile-Friendly Inline `/atw` Mode (`btwInline`)** | Opt-in `btwInline: true` (`DSH_AGY_BTW_INLINE=1`, Settings toggle across all 12 locales) prints `/atw` side answers directly in command output so **DSH Go native mobile** users see answers cleanly without losing desktop Web's floating dock (default `false`). Supports per-call `/atw --inline <q>` and `/atw --card <q>` overrides. |
 | 🌍 **12-Language Unified Live Localization** | One `commandLocale` picker in the Antigravity plugin menu (`Auto (System / English)`, English, 中文, Español, Português (BR), 日本語, 한국어, Français, Deutsch, Русский, हिन्दी, বাংলা, العربية) updates **both** the entire plugin console UI **and** all 14 slash-command descriptions, hints, and help output **live with zero restart** — while keeping every command name and CLI flag exact and untranslated. Defaults cleanly to English on English/C/POSIX hosts. |
 | 🔄 **Automated Upstream Sync & Verified Releases** | Scheduled GitHub Actions workflow syncs `amlyczz/dsh-agy-link` every 6 hours, enforces `tsc --noEmit`, `lint:arch`, `lint:budget`, `tsdown`, and full `test:coverage` gates, and publishes versioned releases with prebuilt `.tgz` packages and `SHA256SUMS.txt`. |
+
+### Live Swarm Dashboard (`/aswarm status` · `/aswarm board` · `GET /plugins/agy-link/swarm`)
+
+<p align="center">
+  <img src="./docs/assets/swarm-dashboard.png" alt="Non-interrupting read-only Antigravity Swarm Dashboard (/aswarm status & /aswarm board)" width="760" />
+</p>
 
 ### Live `/aswarm status` Output Example
 
@@ -63,10 +72,10 @@ Each release attaches a prebuilt `dsh-agy-link-<version>.tgz` (with compiled `di
 
 ```bash
 # Option 1: Install a verified release tarball directly (fastest, works on mobile/low-RAM hosts)
-npm install https://github.com/mjyoke1111/dsh-agy-link/releases/latest/download/dsh-agy-link-0.6.138-plus.1.tgz
+npm install https://github.com/mjyoke1111/dsh-agy-link/releases/latest/download/dsh-agy-link-latest.tgz
 
 # Option 2: Install directly from GitHub
-npm install github:mjyoke1111/dsh-agy-link#v0.6.138-plus.1
+npm install https://github.com/mjyoke1111/dsh-agy-link/releases/download/v0.6.138-plus.2/dsh-agy-link-0.6.138-plus.2.tgz
 ```
 
 Optional mobile inline `/atw` setup in `cordis.patch.yml` (or via Settings → Antigravity → Runtime):
@@ -88,7 +97,7 @@ agy-link:
 | `<upstream>-plus.<N>` | Fork enhancement release on top of the same upstream base | `0.6.138-plus.2` |
 
 - **Automatic pickup:** [`.github/workflows/upstream-sync.yml`](./.github/workflows/upstream-sync.yml) checks upstream every 6 hours (or on manual dispatch), merges cleanly, updates SemVer via `scripts/sync-upstream-version.mjs`, runs the entire CI + coverage suite, and cuts a tagged GitHub Release only if every gate passes.
-- **Full upstream documentation** follows below. Original project & architecture by [**@amlyczz**](https://github.com/amlyczz/dsh-agy-link) (MIT License).
+- **Full upstream documentation** follows below. Original project & architecture by [**@amlyczz**](https://github.com/amlyczz/dsh-agy-link) and upstream contributors (MIT License) — see [**`CREDITS.md`**](./CREDITS.md) for full attribution.
 
 ---
 
@@ -134,7 +143,7 @@ Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the offi
 | 🗣 **`/tsl` translation & `/atw` side questions** | `/tsl` renders native DSH Gemini translation cards under replies; `/atw` (formerly `/agy-btw`, #197) streams read-only side questions, tool calls, and follow-up threads in a dismissible composer dock card without altering main history. |
 | 🎨 **Image generation (`agy_image` / CLI)** | Exposed via the `agy_image` DSH tool (`imageTool: true`), `/agy image` (`/agy img`) slash command, `image-generator` preview cards, and headless `dsh-agy-image` CLI — all sharing `ImageService` and account failover. |
 | ⚡ **Full `/a*` slash command suite & ecosystem sync** | Direct conversation commands (`/aplan`, `/agoal`, `/agrill`, `/aboost`, `/aswarm`, `/ateamwork`, `/aschedule`, `/abrowser`, `/acmd` with ACP `available_commands_update` inspection & index-0 slash preservation) plus meta actions (`/acompact`, `/afork`, `/alearn`) and credential-free ecosystem sync. |
-| 🌐 **4-locale UI & visibility toggles** | Full `en`, `zh`, `es`, and `pt-BR` localization, responsive `< 680px` mobile drawer, and opt-out `showHeaderBadge` / `showTranslateAction` controls. |
+| 🌐 **12-language live UI & slash commands** | Unified live localization across `en`, `zh`, `es`, `pt-BR`, `ja`, `ko`, `fr`, `de`, `ru`, `hi`, `bn`, and `ar` (both UI and all 14 slash commands), responsive `< 680px` mobile drawer, and opt-out `showHeaderBadge` / `showTranslateAction` controls. |
 
 ## 📋 Requirements
 
@@ -150,8 +159,8 @@ Where Google is unreachable directly, enable system proxy/TUN before starting DS
 ## 🚀 Quick start
 
 ```bash
-# Install into the web profile
-dsh plugin --profile web add dsh-agy-link --registry https://registry.npmjs.org
+# Install Plus Edition (prebuilt tarball) into the web profile
+npm --prefix ~/.dsh/profiles/web install https://github.com/mjyoke1111/dsh-agy-link/releases/latest/download/dsh-agy-link-latest.tgz
 
 # Start DSH Web
 dsh web
