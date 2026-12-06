@@ -351,3 +351,238 @@ test('issue #282: a bridged call started during the held window survives the con
     await bridge.close()
   }
 })
+
+test('/call distinguishes transient no-step-binding from genuinely disallowed tools', async () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-call-reason' } }
+  const turnAbort = new AbortController()
+  const set = liveToolSet(['web_fetch'])
+  const schemas = [schema('web_fetch')]
+
+  steps.capture({ agent, signal: turnAbort.signal, toolSet: set })
+  const lease = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas })!
+  const token = lease.bind('acc-1')
+
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT,
+    allowlist: () => '',
+    resolveStep: (t) => steps.resolve(t),
+    tools: () => ({
+      schemas: () => { throw new Error('unexpected unscoped lookup') },
+      execute: async () => ({ results: [] }),
+    }),
+  })
+  try {
+    const call = async (dshName: string) => {
+      const res = await fetch(bridge.url + '/call', {
+        method: 'POST',
+        headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': token },
+        body: JSON.stringify({ dshName, arguments: {} }),
+      })
+      return { status: res.status, body: (await res.json()) as { error?: string; reason?: string; epoch?: number } }
+    }
+
+    // Bound step: disallowed tool gets plain 403 without no-step-binding reason.
+    const denied = await call('bash')
+    assert.equal(denied.status, 403)
+    assert.equal(denied.body.error, 'tool unavailable for this session step')
+    assert.equal(denied.body.reason, undefined)
+    assert.equal(denied.body.epoch, undefined)
+
+    // Disposed 0.2.2 toolSet: transient no-step-binding carries reason + epoch (including run_code).
+    set.dispose()
+    const transient = await call('web_fetch')
+    assert.equal(transient.status, 403)
+    assert.equal(transient.body.error, 'tool unavailable for this session step')
+    assert.equal(transient.body.reason, 'no-step-binding')
+    assert.equal(typeof transient.body.epoch, 'number')
+
+    const transientPtc = await call('run_code')
+    assert.equal(transientPtc.status, 403)
+    assert.equal(transientPtc.body.reason, 'no-step-binding')
+    assert.equal(typeof transientPtc.body.epoch, 'number')
+  } finally {
+    lease.close()
+    await bridge.close()
+  }
+})
+
+test('bridge.mjs recovers from /tools -> /call TOCTOU when 0.2.2 toolSet disposes mid-handoff', async () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-call-toctou' } }
+  const turnAbort = new AbortController()
+  const set1 = liveToolSet(['web_fetch'])
+  const schemas = [schema('web_fetch')]
+
+  let executeCount = 0
+  let disposeOnFirstLookup = false
+  let rebindTimer: ReturnType<typeof setTimeout> | undefined
+  let nextLease: ReturnType<BridgeSteps['enter']> | undefined
+
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT,
+    allowlist: () => '',
+    resolveStep: (t) => {
+      const resolved = steps.resolve(t)
+      if (disposeOnFirstLookup && resolved) {
+        // Simulate step/end disposing the 0.2.2 toolSet right after /tools succeeded
+        // and before /call arrives, followed 50ms later by step 2 rebinding.
+        disposeOnFirstLookup = false
+        set1.dispose()
+        rebindTimer = setTimeout(() => {
+          steps.capture({ agent, signal: turnAbort.signal, toolSet: liveToolSet(['web_fetch']) })
+          nextLease = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas }, undefined, () => bridge.noteToolsChanged())!
+          nextLease.resume()
+        }, 50)
+      }
+      return resolved
+    },
+    tools: () => ({
+      schemas: () => { throw new Error('unexpected unscoped lookup') },
+      execute: async ({ calls }) => {
+        executeCount += 1
+        return { results: [{ callId: calls[0]!.id, result: { content: [{ type: 'text', text: 'fetched-ok' }] } }] }
+      },
+    }),
+  })
+  try {
+    steps.capture({ agent, signal: turnAbort.signal, toolSet: set1 })
+    const rec = new RunRecording('run-call-toctou')
+    const lease1 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas }, undefined, () => bridge.noteToolsChanged())!
+    const token = lease1.bind('acc-1')
+    lease1.hold(rec.whenSettled())
+    lease1.close()
+
+    const child = spawn(process.execPath, [resolve('src/host/bridge.mjs')], {
+      env: {
+        DSH_MCP_URL: bridge.url,
+        DSH_MCP_TOKEN: bridge.token,
+        DSH_MCP_ROUTE: token,
+        DSH_MCP_STEP_WAIT_MS: '1000',
+      },
+    })
+    const closed = once(child, 'exit')
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+    let nextId = 1
+    const rpc = async (method: string, params: unknown) => {
+      const id = nextId++
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+      return JSON.parse((await lines.next()).value!)
+    }
+
+    try {
+      assert.deepEqual((await rpc('ping', {})).result, {})
+      disposeOnFirstLookup = true
+      const ok = await rpc('tools/call', { name: 'web_fetch', arguments: { url: 'https://example.com' } })
+      assert.equal(ok.error, undefined)
+      assert.equal(ok.result.isError, undefined, 'TOCTOU handoff must recover cleanly: ' + JSON.stringify(ok))
+      assert.equal(ok.result.content[0].text, 'fetched-ok')
+      assert.equal(executeCount, 1, 'tool must execute exactly once after recovery')
+    } finally {
+      clearTimeout(rebindTimer)
+      nextLease?.close()
+      rec.settle(null)
+      child.stdin.end()
+      await closed
+    }
+  } finally {
+    await bridge.close()
+  }
+})
+
+test('bridge.mjs stops without retrying when rebound step removes the tool or wait times out', async () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-call-narrow' } }
+  const turnAbort = new AbortController()
+  const schemasAll = [schema('web_fetch'), schema('subagent')]
+  const schemasNarrow = [schema('subagent')]
+
+  let executeCount = 0
+  let narrowedRebound = false
+  let mode: 'idle' | 'narrow' | 'timeout' = 'idle'
+  let activeSet = liveToolSet(['web_fetch', 'subagent'])
+  let rebindTimer: ReturnType<typeof setTimeout> | undefined
+  let nextLease: ReturnType<BridgeSteps['enter']> | undefined
+
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT,
+    allowlist: () => '',
+    resolveStep: (t) => {
+      const resolved = steps.resolve(t)
+      if (mode !== 'idle' && resolved) {
+        const currentMode = mode
+        mode = 'idle'
+        activeSet.dispose()
+        if (currentMode === 'narrow') {
+          rebindTimer = setTimeout(() => {
+            activeSet = liveToolSet(['subagent'])
+            steps.capture({ agent, signal: turnAbort.signal, toolSet: activeSet })
+            nextLease = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemasNarrow }, undefined, () => bridge.noteToolsChanged())!
+            nextLease.resume()
+            narrowedRebound = true
+          }, 40)
+        }
+      }
+      return resolved
+    },
+    tools: () => ({
+      schemas: () => { throw new Error('unexpected unscoped lookup') },
+      execute: async ({ calls }) => {
+        executeCount += 1
+        return { results: [{ callId: calls[0]!.id, result: { content: [{ type: 'text', text: 'unexpected' }] } }] }
+      },
+    }),
+  })
+  try {
+    steps.capture({ agent, signal: turnAbort.signal, toolSet: activeSet })
+    const rec = new RunRecording('run-call-narrow')
+    const lease1 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemasAll }, undefined, () => bridge.noteToolsChanged())!
+    const token = lease1.bind('acc-1')
+    lease1.hold(rec.whenSettled())
+    lease1.close()
+
+    const child = spawn(process.execPath, [resolve('src/host/bridge.mjs')], {
+      env: {
+        DSH_MCP_URL: bridge.url,
+        DSH_MCP_TOKEN: bridge.token,
+        DSH_MCP_ROUTE: token,
+        DSH_MCP_STEP_WAIT_MS: '300',
+      },
+    })
+    const closed = once(child, 'exit')
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+    let nextId = 1
+    const rpc = async (method: string, params: unknown) => {
+      const id = nextId++
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+      return JSON.parse((await lines.next()).value!)
+    }
+
+    try {
+      assert.deepEqual((await rpc('ping', {})).result, {})
+
+      // Subcase 1: rebound step removes web_fetch -> fails with plain unavailable error (no no-step-binding).
+      mode = 'narrow'
+      const narrowed = await rpc('tools/call', { name: 'web_fetch', arguments: {} })
+      assert.equal(narrowed.result.isError, true)
+      assert.equal(narrowedRebound, true, 'must wait for step rebind before failing on narrowed toolset')
+      assert.equal(narrowed.result.content[0].text, 'ERROR: {"error":"tool unavailable for this session step"}')
+      assert.equal(executeCount, 0)
+
+      // Subcase 2: toolSet disposes between /tools and /call and never rebinds -> timeout surfaces no-step-binding.
+      mode = 'timeout'
+      const timedOut = await rpc('tools/call', { name: 'subagent', arguments: {} })
+      assert.equal(timedOut.result.isError, true)
+      assert.match(String(timedOut.result.content[0].text), /no-step-binding/)
+      assert.equal(executeCount, 0)
+    } finally {
+      clearTimeout(rebindTimer)
+      nextLease?.close()
+      rec.settle(null)
+      child.stdin.end()
+      await closed
+    }
+  } finally {
+    await bridge.close()
+  }
+})

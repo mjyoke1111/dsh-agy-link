@@ -1,3 +1,11 @@
+## v0.6.138-plus.6 (2026-12-07)
+
+### MCP Bridge `/tools` → `/call` TOCTOU Recovery (DSH 0.2.2 Step Handoffs)
+- **Fixed spurious `{"error":"tool unavailable for this session step"}` failures during step transitions:** In DSH 0.2.2, `step/end` disposes the live `ResolvedToolSet` ~20–300 ms before the continuation step captures and resumes its replacement. When `bridge.mjs` resolved a tool via `POST /tools` just before disposal and sent `POST /call` inside that transient gap, `mcp-bridge.ts` previously collapsed `no-step-binding` into a plain `403` with no retry hint.
+- **Server-side distinction & body-read race fix (`src/host/mcp-bridge.ts`):** Re-resolves `opts.resolveStep(route)` *after* `await readJsonBody(req)` to eliminate the async body-read window, and returns `reason: 'no-step-binding'` + `epoch` on `403` strictly for transient unbound steps (including `run_code` on scoped bridges), while keeping genuine step-disallowed tools and allowlist/scope denials as hard `403` responses without `reason`.
+- **Client-side wait-and-retry (`src/host/bridge.mjs`):** Shares a single `STEP_WAIT_MS` deadline across `resolveToolForCall` and `POST /call`. When `POST /call` returns `403` with `reason: 'no-step-binding'`, waits on `/tools/wait`, re-verifies the tool against the newly bound step via `POST /tools`, and retries `POST /call` only if still admitted (never retrying genuine permission denials or narrowed step removals).
+- **Regression tests:** Added 3 tests in `test/host/mcp-bridge-replay-lease.test.ts` covering `/call` reason differentiation, `/tools` → `/call` TOCTOU recovery with single execution, narrowed-toolset fail-fast, and timeout reporting.
+
 ## v0.6.138-plus.5 (2026-12-06)
 
 ### MCP Bridge Teardown Crash Fix (`noteToolsChanged`)

@@ -96,8 +96,9 @@ export function startMcpBridge(opts: {
       const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1'), url = parsedUrl.pathname
       if (!bearerMatches(String(req.headers['authorization'] ?? ''), expectedAuthBuf)) return sendJson(res, 401, { error: 'unauthorized' })
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
-      const step = opts.resolveStep?.(String(req.headers['x-dsh-route'] ?? '')), noStep = !!opts.resolveStep && !step
+      const route = String(req.headers['x-dsh-route'] ?? '')
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
+        const step = opts.resolveStep?.(route), noStep = !!opts.resolveStep && !step
         const svc = opts.tools()
         if (!svc) return sendJson(res, 503, { error: 'tools service unavailable' })
         const schemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
@@ -119,10 +120,12 @@ export function startMcpBridge(opts: {
         if (body.invalid) return sendJson(res, 400, { error: 'invalid JSON' })
         const parsed = body.value as { dshName?: unknown; arguments?: unknown }, svc = opts.tools()
         if (!svc) return sendJson(res, 503, { error: 'tools service unavailable' })
+        const step = opts.resolveStep?.(route), noStep = !!opts.resolveStep && !step
         const dshName = typeof parsed.dshName === 'string' ? parsed.dshName : ''
-        if (!dshName || INTERNAL_TOOL_NAMES.has(dshName) || (dshName === 'run_code' && !step)) return sendJson(res, 400, { error: 'bad tool name' })
+        if (!dshName || INTERNAL_TOOL_NAMES.has(dshName) || (dshName === 'run_code' && !step && !noStep)) return sendJson(res, 400, { error: 'bad tool name' })
+        if (noStep) return sendJson(res, 403, { error: 'tool unavailable for this session step', reason: 'no-step-binding', epoch: toolChanges.current() })
         const stepSchemas = step ? resolveStepSchemas(step, svc) : []
-        if (noStep || (step && !stepSchemas.some((t) => t.name === dshName))) return sendJson(res, 403, { error: 'tool unavailable for this session step' })
+        if (step && !stepSchemas.some((t) => t.name === dshName)) return sendJson(res, 403, { error: 'tool unavailable for this session step' })
         const startedAt = Date.now(), allows = toolPolicy()
         const audit = (outcome: string): void => { try { opts.log?.(`mcp call ${dshName} [${outcome}] ${Date.now() - startedAt}ms`) } catch { /* ignore */ } }
         if (!allows(dshName)) { audit('denied: bridge scope or allowlist'); return sendJson(res, 403, { error: 'tool not allowed' }) }
