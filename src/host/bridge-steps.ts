@@ -68,6 +68,7 @@ export class BridgeSteps {
       ...(runInInitiator ? { runInInitiator: <T>(fn: () => T): T => (signal.aborted ? fn() : runInInitiator(fn)) } : {}),
     }
     let token: string | undefined, heldUntil: Promise<void> | undefined, released = false
+    const notify = () => { try { onChange?.() } catch {} }
     const releaseHandoff = (keepStepAlive = false) => { if (handoff) { const prev = handoff; handoff = undefined; prev.release({ keepStepAlive }) } }
     const release = (opts?: { keepStepAlive?: boolean }) => {
       if (released) return
@@ -76,7 +77,7 @@ export class BridgeSteps {
       if (opts?.keepStepAlive !== true) stop.abort()
       if (wasActive && token !== undefined) this.revoke(token)
       releaseHandoff()
-      if (wasActive) onChange?.()
+      if (wasActive) notify()
     }
     const onTurnAbort = () => release()
     const entry: LeaseEntry = { stop, signal: assembly.signal, held: false, release }
@@ -98,7 +99,7 @@ export class BridgeSteps {
       const prevActive = this.active.get(token)
       this.active.set(token, step)
       if (prevActive && prevActive !== step && !sameNames(prevActive.admittedNames ?? [], step.admittedNames ?? [])) prevActive.stop.abort()
-      releaseHandoff(true); onChange?.()
+      releaseHandoff(true); notify()
       return token
     }
     return { bind, hold, close, resume: () => { const owner = this.owners.get(agent); if (owner) bind(owner.key) } }

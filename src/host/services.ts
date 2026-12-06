@@ -202,7 +202,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   let mirrorToolCheck: ((sessionId?: string) => boolean) | undefined = undefined
 
   adapter = new AgyAdapter({
-    enterBridgeStep: (opts) => (bridgeState.bridge ? enterHostStep(ctx, bridgeSteps, opts, mcpServerKey(bridgeState.bridge.port), () => bridgeState.bridge!.noteToolsChanged()) : undefined),
+    enterBridgeStep: (opts) => (bridgeState.bridge ? enterHostStep(ctx, bridgeSteps, opts, mcpServerKey(bridgeState.bridge.port), () => bridgeState.bridge?.noteToolsChanged()) : undefined),
     getConfig, catalog, store, pool, bin, acquire: (s) => semaphore.acquire(s), log, runs,
     isMirrorToolAvailable: (id) => (mirrorToolCheck ? mirrorToolCheck(id) : true),
     getMediaBaseUrl: () => (webServerPort.current ? `http://127.0.0.1:${webServerPort.current}/plugins/agy-link/media` : null),
