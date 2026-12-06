@@ -495,3 +495,50 @@ test('global ModelCatalog discovery skips disabled primaryAccountId and rejects 
   await services.catalog.forceRefresh()
   assert.match(services.catalog.get().lastError ?? '', /no enabled account available/)
 })
+
+test('enterBridgeStep tolerates bridge teardown before lease close or abort without throwing noteToolsChanged', (t) => {
+  sandbox(t)
+  const agent = { session: { id: 'sess-teardown' } }
+  const agents = { get: (id: unknown) => (id === 'sess-teardown' ? agent : undefined) }
+  const services = createHostServices(asCtx({ get: (k: string) => (k === 'agents' ? agents : undefined) }), {})
+  let changes = 0
+  services.bridgeState.bridge = {
+    bridgeScript: '/unused',
+    token: 'tok',
+    url: 'http://127.0.0.1:44575',
+    port: 44575,
+    noteToolsChanged: () => { changes++ },
+    toolsEpoch: () => changes,
+    close: async () => undefined,
+  }
+  const ac = new AbortController()
+  services.bridgeSteps.capture({
+    agent,
+    signal: ac.signal,
+    toolStep: { declarations: [{ name: 'bash', description: 'run', parameters: { type: 'object' } }] },
+  } as never)
+
+  const enterBridgeStep = (services.adapter as unknown as {
+    deps: {
+      enterBridgeStep?: (opts: { sessionId: string; signal: AbortSignal; tools: unknown[] }) => {
+        bind: (key: string) => string
+        resume: () => void
+        close: () => void
+      } | undefined
+    }
+  }).deps.enterBridgeStep
+  assert.equal(typeof enterBridgeStep, 'function')
+  const lease = enterBridgeStep!({ sessionId: 'sess-teardown', signal: ac.signal, tools: [] })
+  assert.ok(lease)
+
+  const tok = lease.bind('acc-1')
+  assert.equal(changes, 1)
+  assert.ok(services.bridgeSteps.resolve(tok))
+
+  // Simulate MCP bridge teardown mid-step before step cleanup runs.
+  services.bridgeState.bridge = null
+  assert.doesNotThrow(() => lease.resume())
+  assert.doesNotThrow(() => lease.close())
+  assert.equal(services.bridgeSteps.resolve(tok), undefined)
+  assert.equal(changes, 1)
+})

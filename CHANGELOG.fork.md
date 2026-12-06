@@ -1,3 +1,10 @@
+## v0.6.138-plus.5 (2026-12-06)
+
+### MCP Bridge Teardown Crash Fix (`noteToolsChanged`)
+- **Fixed `Cannot read properties of null (reading 'noteToolsChanged')` during bridge teardown:** Replaced the unsafe `bridgeState.bridge!.noteToolsChanged()` non-null assertion inside the deferred `enterBridgeStep` callback (`src/host/services.ts:205`) with optional chaining (`bridgeState.bridge?.noteToolsChanged()`).
+- **Defense-in-depth in `BridgeSteps` (`src/host/bridge-steps.ts`):** Guarded advisory `onChange` notifications inside `release()` and `bind()` with `try { onChange?.() } catch {}` so a notification failure during `withBridgeStep`'s `finally { lease?.close() }` cleanup or `AbortSignal` handling can never abort a completed or closing agent step.
+- **Regression tests:** Added unit tests in `test/host/services.test.ts` and `test/host/mcp-bridge-tools-changed.test.ts` reproducing mid-step bridge teardown before `lease.resume()`/`lease.close()` and verifying clean recovery.
+
 ## v0.6.138-plus.4 (2026-12-06)
 
 ### Antigravity Internal Subagent Restart Recovery & Auto-Resume Framing

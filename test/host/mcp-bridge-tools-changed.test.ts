@@ -3,6 +3,7 @@
 // wakes them on an epoch bump; the bridge script forwards the MCP notification.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { BridgeSteps, withBridgeStep } from '../../src/host/bridge-steps.ts'
 import { startMcpBridge } from '../../src/host/mcp-bridge.ts'
 
 const TOOLS = {
@@ -72,4 +73,31 @@ test('issue #257: closing the bridge releases every parked waiter', async () => 
   await bridge.close()
   const res = await parked
   assert.equal(res.status, 200)
+})
+
+test('BridgeSteps and withBridgeStep survive a throwing onChange callback during bind and close', async () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-throw' } }
+  const ac = new AbortController()
+  steps.capture({
+    agent,
+    signal: ac.signal,
+    toolStep: { declarations: [{ name: 'bash', description: 'run', parameters: { type: 'object' } }] },
+  } as never)
+  let shouldThrow = false
+  const lease = steps.enter(agent, { sessionId: 'sess-throw', signal: ac.signal, tools: [] }, undefined, () => {
+    if (shouldThrow) throw new TypeError("Cannot read properties of null (reading 'noteToolsChanged')")
+  })
+  assert.ok(lease)
+  const yielded: string[] = []
+  let boundToken = ''
+  for await (const item of withBridgeStep<string>({ ...lease, serverName: 'dsh-tools-44575' }, async function* (l) {
+    boundToken = l!.bind('acc-1')
+    shouldThrow = true
+    yield 'ok'
+  })) {
+    yielded.push(item)
+  }
+  assert.deepEqual(yielded, ['ok'])
+  assert.equal(steps.resolve(boundToken), undefined)
 })
