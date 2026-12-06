@@ -47,18 +47,23 @@ async function fetchTools() {
   return { tools, reason: typeof res.body.reason === 'string' ? res.body.reason : '', epoch: typeof res.body.epoch === 'number' ? res.body.epoch : undefined }
 }
 
-async function resolveToolForCall(name) {
+async function waitForStepEpoch(waitEpoch, deadline) {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0 || bridgeStopped) return null
+  try {
+    const waited = await post(`/tools/wait?epoch=${waitEpoch}&timeoutMs=${remaining}`, {})
+    if (bridgeStopped) return null
+    return waited.status === 200 && typeof waited.body?.epoch === 'number' ? waited.body.epoch : waitEpoch
+  } catch { return null }
+}
+
+async function resolveToolForCall(name, deadline = Date.now() + STEP_WAIT_MS) {
   let res = await fetchTools(), hit = res.tools.find((t) => t.name === name)
   if (hit || res.reason !== 'no-step-binding' || !ROUTE || STEP_WAIT_MS <= 0) return { hit, reason: res.reason }
-  const deadline = Date.now() + STEP_WAIT_MS
   while (!bridgeStopped) {
-    const remaining = deadline - Date.now()
-    if (remaining <= 0) break
     const waitEpoch = res.epoch !== undefined ? res.epoch : (toolsEpoch >= 0 ? toolsEpoch : 0)
-    let waited
-    try { waited = await post(`/tools/wait?epoch=${waitEpoch}&timeoutMs=${remaining}`, {}) } catch { break }
-    if (bridgeStopped) break
-    const nextEpoch = waited.status === 200 && typeof waited.body?.epoch === 'number' ? waited.body.epoch : waitEpoch
+    const nextEpoch = await waitForStepEpoch(waitEpoch, deadline)
+    if (nextEpoch === null) break
     res = await fetchTools(); hit = res.tools.find((t) => t.name === name)
     if (hit || res.reason !== 'no-step-binding') return { hit, reason: res.reason }
     if (nextEpoch === waitEpoch) break
@@ -91,10 +96,26 @@ async function handle(id, method, params) {
   if (method.startsWith('notifications/')) return
   if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: (await fetchTools()).tools.map(({ _dshName, ...t }) => t) } })
   if (method === 'tools/call') {
-    const name = params?.name, args = params?.arguments || {}, { hit, reason } = await resolveToolForCall(name)
+    const name = params?.name, args = params?.arguments || {}, deadline = Date.now() + STEP_WAIT_MS
+    let { hit, reason } = await resolveToolForCall(name, deadline)
     if (!hit) return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `unknown tool: ${name}${reason ? ` (${reason})` : ''}` } })
     try {
-      const res = await post('/call', { dshName: hit._dshName, arguments: args })
+      let res = await post('/call', { dshName: hit._dshName, arguments: args })
+      while (res.status === 403 && res.body?.reason === 'no-step-binding' && ROUTE && STEP_WAIT_MS > 0 && !bridgeStopped) {
+        const waitEpoch = typeof res.body.epoch === 'number' ? res.body.epoch : (toolsEpoch >= 0 ? toolsEpoch : 0)
+        const nextEpoch = await waitForStepEpoch(waitEpoch, deadline)
+        if (nextEpoch === null) break
+        const refreshed = await resolveToolForCall(name, deadline)
+        if (refreshed.hit) {
+          hit = refreshed.hit
+          res = await post('/call', { dshName: hit._dshName, arguments: args })
+          continue
+        }
+        if (refreshed.reason !== 'no-step-binding') {
+          return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'ERROR: {"error":"tool unavailable for this session step"}' }], isError: true } })
+        }
+        break
+      }
       if (res.status !== 200 || res.body?.ok !== true) return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'ERROR: ' + formatHttpError(res) }], isError: true } })
       const content = Array.isArray(res.body.content) && res.body.content.length > 0 ? res.body.content : [{ type: 'text', text: res.body.text || '' }]
       return send({ jsonrpc: '2.0', id, result: { content } })
