@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline'
 
 const URL_BASE = process.env.DSH_MCP_URL || '', TOKEN = process.env.DSH_MCP_TOKEN || ''
 const SESSION = process.env.DSH_MCP_SESSION || '', ROUTE = process.env.DSH_MCP_ROUTE || '', PROTOCOL = '2024-11-05'
-const rawWait = Number(process.env.DSH_MCP_STEP_WAIT_MS), STEP_WAIT_MS = Number.isFinite(rawWait) && rawWait >= 0 ? Math.floor(rawWait) : 1_500
+const rawWait = Number(process.env.DSH_MCP_STEP_WAIT_MS), STEP_WAIT_MS = Number.isFinite(rawWait) && rawWait >= 0 ? Math.floor(rawWait) : 15_000
 const PARSED_URL = URL_BASE ? new URL(URL_BASE) : null
 const BASE_HEADERS = {
   'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN,
@@ -39,11 +39,18 @@ function post(path, body) {
 const formatHttpError = (res) =>
   res.body && typeof res.body === 'object' ? JSON.stringify(res.body) : `HTTP ${res.status}: ${typeof res.raw === 'string' && res.raw.trim() ? res.raw.trim() : '<empty response>'}`
 
+// Antigravity validates composed tool names ("mcp_<server>-<port>_<tool>") against
+// ^[a-zA-Z0-9_-]{1,64}$; with the ~20-char prefix, raw mirrored MCP names over ~44 chars
+// (most github write tools) are rejected wholesale. Advertise short aliases and keep the
+// original in _dshName so /call still addresses the harness-side tool.
+const NAME_ALIASES = [['mcp__github-mjyoke__', 'ghm_'], ['mcp__github__', 'gh_']]
+const shortName = (n) => { if (typeof n !== 'string') return n; for (const [p, r] of NAME_ALIASES) if (n.startsWith(p)) return r + n.slice(p.length); return n }
+
 async function fetchTools() {
   const res = await post('/tools', {})
   if (res.status !== 200) throw new Error('bridge /tools failed: ' + formatHttpError(res))
   if (!res.body || typeof res.body !== 'object' || !Array.isArray(res.body.tools)) throw new Error('bridge /tools returned invalid JSON payload: ' + formatHttpError(res))
-  const tools = res.body.tools.map((t) => ({ name: t.name, description: t.description || t.dshName, inputSchema: t.inputSchema || { type: 'object' }, ...(t._meta ? { _meta: t._meta } : {}), _dshName: t.dshName }))
+  const tools = res.body.tools.map((t) => ({ name: shortName(t.name), description: t.description || t.dshName, inputSchema: t.inputSchema || { type: 'object' }, ...(t._meta ? { _meta: t._meta } : {}), _dshName: t.dshName }))
   return { tools, reason: typeof res.body.reason === 'string' ? res.body.reason : '', epoch: typeof res.body.epoch === 'number' ? res.body.epoch : undefined }
 }
 
@@ -58,13 +65,13 @@ async function waitForStepEpoch(waitEpoch, deadline) {
 }
 
 async function resolveToolForCall(name, deadline = Date.now() + STEP_WAIT_MS) {
-  let res = await fetchTools(), hit = res.tools.find((t) => t.name === name)
+  let res = await fetchTools(), hit = res.tools.find((t) => t.name === name || t._dshName === name)
   if (hit || res.reason !== 'no-step-binding' || !ROUTE || STEP_WAIT_MS <= 0) return { hit, reason: res.reason }
   while (!bridgeStopped) {
     const waitEpoch = res.epoch !== undefined ? res.epoch : (toolsEpoch >= 0 ? toolsEpoch : 0)
     const nextEpoch = await waitForStepEpoch(waitEpoch, deadline)
     if (nextEpoch === null) break
-    res = await fetchTools(); hit = res.tools.find((t) => t.name === name)
+    res = await fetchTools(); hit = res.tools.find((t) => t.name === name || t._dshName === name)
     if (hit || res.reason !== 'no-step-binding') return { hit, reason: res.reason }
     if (nextEpoch === waitEpoch) break
   }

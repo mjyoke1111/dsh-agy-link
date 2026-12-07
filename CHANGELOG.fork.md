@@ -1,3 +1,12 @@
+## v0.6.138-plus.7 (2026-12-07)
+
+### Antigravity Tool-Name Rejection Fix (`gh_` / `ghm_` Aliases) & Longer Step-Wait Budget
+- **Fixed wholesale tool rejection in agy sessions ("every agent is facing `mcp__github__create_pull_request` failures"):** Antigravity composes bridged tool names as `mcp_<server>-<port>_<tool>` (~20-char prefix, e.g. `mcp_dsh-tools-34955_`) and validates the composed name against `^[a-zA-Z0-9_-]{1,64}$`. Every mirrored tool whose raw name exceeded ~44 chars — most of the GitHub write toolset (`add_reply_to_pull_request_comment`, `update_pull_request_branch`, `list_repository_collaborators`, …) — was silently dropped from every agy session with `encountered invalid tool … violates ^[a-zA-Z0-9_-]{1,64}$` in the acp logs.
+- **Short advertised aliases (`src/host/bridge.mjs`):** `tools/list` now advertises `gh_…` (`mcp__github__…`) and `ghm_…` (`mcp__github-mjyoke__…`) aliases instead of raw names; the original name is kept in `_dshName`, and `tools/call` continues to address the harness-side tool by `dshName`, so aliases are a pure presentation fix. Verified worst case composed length is 56 chars (≤ 64) across the full github toolset.
+- **Raised default step-wait budget:** `STEP_WAIT_MS` default 1_500 → 15_000. Under many concurrent sessions on a small VM, the harness `/tools` step binding can exceed 1.5 s, after which the bridge returned `unknown tool … (no-step-binding)` for tools that do exist.
+- **Regression tests:** Added `test/host/mcp-bridge-name-alias.test.ts` — alias round-trip (`tools/call` with alias addresses original `dshName`), composed-name-length validation against agy's regex, and step-wait default assertions.
+- **Note:** agy's own `mcp_manager` still races per-tool state writes across concurrent sessions sharing one account home (`failed to rename … .json.tmp … ENOENT` warnings). Warning-level and cosmetic (the winning writer persists the state); needs an upstream agy fix or per-session account homes.
+
 ## v0.6.138-plus.6 (2026-12-07)
 
 ### MCP Bridge `/tools` → `/call` TOCTOU Recovery (DSH 0.2.2 Step Handoffs)
