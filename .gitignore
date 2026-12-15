@@ -18,3 +18,10 @@ tmp-*.cjs
 tmp-*.ts
 
 tmp-*.mjs
+
+# Rust native accelerator build artifacts (never track compiled binaries)
+rust/*/target/
+*.node
+*.so
+*.dylib
+*.dll

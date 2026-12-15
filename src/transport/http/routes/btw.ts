@@ -2,7 +2,7 @@ import type { HostServices } from '../../../host/services.ts'
 import { optStr, postJson, queryParam, requireMethod, sendJson, strField, type RawRes, type RouteRegistrar } from '../respond.ts'
 
 type SseRes = RawRes & { write?: (chunk: string) => boolean }
-type Closeable = { on?: (event: string, cb: () => void) => unknown }
+type Closeable = { on?: (event: string, cb: () => void) => unknown; off?: (event: string, cb: () => void) => unknown; removeListener?: (event: string, cb: () => void) => unknown }
 
 function requireGetSession(req: unknown, res: unknown): string | null {
   if (requireMethod(req, res, 'GET', true)) return null
@@ -32,6 +32,8 @@ function handleStream(services: HostServices, req: unknown, res: unknown, active
     if (keepalive !== null) { clearInterval(keepalive); keepalive = null }
     unsub?.(); unsub = null
     unsubDispose?.(); unsubDispose = null
+    const detach = (target: Closeable) => { if (typeof target?.off === 'function') target.off('close', cleanup); else target?.removeListener?.('close', cleanup) }
+    detach(req as Closeable); detach(res as Closeable)
   }
   endStream = () => { cleanup(); try { raw.end?.() } catch {} }
   const sendState = (state: unknown): void => {

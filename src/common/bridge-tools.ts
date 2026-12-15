@@ -1,4 +1,7 @@
+import { compactToolAlias, compactToolAliasesBatch } from './native-fast.ts'
 import type { PluginConfig } from './types/config.ts'
+
+export { compactToolAlias, compactToolAliasesBatch }
 
 type Scope = PluginConfig['mcpBridgeScope']
 type Tool = { name: string }

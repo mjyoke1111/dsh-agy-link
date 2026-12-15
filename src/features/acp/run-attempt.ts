@@ -32,9 +32,10 @@ export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 async function runAcpPrompt(opts: {
   deps: AttemptDeps; input: AttemptInput; recorder: ReturnType<typeof createAttemptRecorder>
   proc: AcpProcess; sid: string; prompt: string; onFirstOutput?: () => void
-  hasBackgroundWork?: boolean; sessionStatus: 'created' | 'resumed' | 'loaded' | 'cached' | 'rebuilt'
+  hasBackgroundWork?: boolean; checkBackgroundWork?: () => boolean | Promise<boolean>
+  sessionStatus: 'created' | 'resumed' | 'loaded' | 'cached' | 'rebuilt'
 }): Promise<AcpPromptOutcome> {
-  const { deps, input, recorder, proc, sid, prompt, onFirstOutput, hasBackgroundWork, sessionStatus } = opts
+  const { deps, input, recorder, proc, sid, prompt, onFirstOutput, hasBackgroundWork, checkBackgroundWork, sessionStatus } = opts
   const { cfg, account } = input, startedAt = Date.now(), streamState = createAcpStreamState()
   let emittedAny = false, sawRealOutput = false, sawText = false, sawThinking = false, sawTools = false
   let failedBanner: string | undefined, quotaCancelled = false, warnedRestrictedSubagent = false, keepaliveTurn: (() => void) | null = null
@@ -82,10 +83,14 @@ async function runAcpPrompt(opts: {
       recorder.rec.append(ev); bgWait?.noteEvent(ev); wiring.noteStep(ev, update); input.agyOnEvent?.(ev); reportDirectToolQuota(quotaCtrl, ev)
     }
     const flushBannerGate = () => { for (const item of bannerGate.flush()) emitEvent(item.ev, item.update) }
+    const checkBg = (): boolean | Promise<boolean> => {
+      if (subTracker && (subTracker.activeBackgroundTasks().length > 0 || subTracker.activeSubagents().length > 0)) return true
+      return checkBackgroundWork ? checkBackgroundWork() : false
+    }
     const runOnePrompt = (promptText: string, includeImages: boolean) => proc.prompt({
       sessionId: sid, text: promptText, ...(includeImages && inlineImages.length > 0 ? { images: inlineImages } : {}),
       timeoutMs: idleMs, idleTimeoutMs: idleMs, longToolIdleMs, maxTurnMs, onKeepaliveReady: (trigger) => { keepaliveTurn = trigger },
-      ...(hasBackgroundWork ? { hasBackgroundWork: true } : {}), ...(scheduleReleaseMs > 0 ? { scheduleReleaseMs } : {}),
+      ...(hasBackgroundWork ? { hasBackgroundWork: true } : {}), ...(scheduleReleaseMs > 0 ? { scheduleReleaseMs, checkBackgroundWork: checkBg } : {}),
       onScheduleRelease: ({ delayMs }) => {
         const { secs, text } = formatScheduleReleaseNotice(delayMs)
         recorder.rec.append({ kind: 'step', stepKey: `acp-schedule-release-${secs}s`, stepKind: 'subagent', text, state: 'DONE', raw: { kind: 'schedule-release', delayMs } })
@@ -134,7 +139,10 @@ async function runAcpPrompt(opts: {
       if (danglingBanner !== null) failedBanner = danglingBanner
       throw new Error(`ACP prompt returned an empty turn: ${firstLine(streamState.accumulatedText.trim()) || 'agy produced no output for this request'}`)
     }
-    return buildAcpPromptOutcome(null, startedAt, roundStderr(), quotaCtrl.cooledFamilies())
+    return {
+      ...buildAcpPromptOutcome(null, startedAt, roundStderr(), quotaCtrl.cooledFamilies()),
+      ...(result._agyScheduleRelease === true ? { scheduleReleased: true } : {}),
+    }
   } catch (err) {
     subTracker?.flush()
     if (!input.signal?.aborted && !recorder.rec.isAbortRequested) { bannerGate.flush(); failedBanner ??= banners.current ?? undefined }
@@ -247,16 +255,22 @@ export async function runAcpAttempt(
   const settleGate = (v: 'stream' | 'done' | 'timeout') => { if (!gateSettled) { gateSettled = true; releaseGate(v) } }
   const gateTimer = setTimeout(() => settleGate('timeout'), FIRST_OUTPUT_GATE_MS); gateTimer.unref?.()
 
+  const hasBgWork = () => pool.hasBackgroundWorkFor(sid, proc)
   const promptPromise = runAcpPrompt({
-    deps, input, recorder, proc, sid, prompt, hasBackgroundWork: pool.isSessionProtected(sid), sessionStatus: openedStatus,
+    deps, input, recorder, proc, sid, prompt, hasBackgroundWork: hasBgWork(),
+    checkBackgroundWork: () => hasBgWork() || pool.hasLiveWorkerChildren(proc), sessionStatus: openedStatus,
     onFirstOutput: () => { persistInterimAcpBinding({ deps, input, recorder, sid }); settleGate('stream') },
   })
   const finishGate = () => { clearTimeout(gateTimer); settleGate('done') }
   promptPromise.then(finishGate, finishGate)
 
   const retirePoisonedProc = (res: AcpPromptOutcome) => {
+    if (res.scheduleReleased === true) return
     const poisoned = res.failure?.code === Err.TIMEOUT || (typeof proc.hasPendingPromptFor === 'function' ? proc.hasPendingPromptFor(sid) : proc.isBusy)
     if (!poisoned) return
+    if (!input.isAux && sessionKey && !deps.isSuperseded(sessionKey, recorder.rec) && res.failure?.kind !== 'aborted') {
+      pool.noteAttemptSettled(sid, sessionKey, recorder.rec, recorder.rec.accountHome)
+    }
     if (res.failure?.code === Err.TIMEOUT || proc.hasPendingPromptFor?.(sid)) proc.cancelSession?.(sid)
     pool.retireProcess(proc, res.failure?.code === Err.TIMEOUT ? 'timeout' : 'busy-leftover')
   }

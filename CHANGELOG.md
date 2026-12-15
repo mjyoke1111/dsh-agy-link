@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.138-plus.8 (2026-12-15) — Fork Reliability & Rust N-API v3 Acceleration
+
+- **Fix(acp, background):** Integrated ACP schedule-release vs. live background worker protection (single `session/cancel`, warm process reuse, async worker & brain-task tracking) plus Ponytail audit fixes across `turn.ts`, `client.ts`, `active-work.ts`, `pool.ts`, `protocol.ts`, `active-runs.ts`, `external-lease.ts`, `fast-io.ts`, `read-json-body.ts`, `mcp-bridge.ts`, `btw.ts`, and generalized 64-char FNV-1a tool-alias compaction in `bridge.mjs`.
+- **Perf(native):** Added optional `rust/agy-link-fast` N-API v3 fat-LTO accelerator (`2.83x` ACP NDJSON framing/extraction, `2.11x` tool-alias compaction/hashing, `2.54x` background signal scanning) with 100% parity pure-TS fallback (`AGY_LINK_FORCE_JS=1`). See [`CHANGELOG.fork.md`](./CHANGELOG.fork.md) for full details.
+
 ## 0.6.138 (2026-12-05)
 
 ### English

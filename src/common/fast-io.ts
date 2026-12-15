@@ -1,6 +1,7 @@
 import { closeSync, openSync, readFileSync, readSync, statSync, type Stats } from 'node:fs'
 
-export interface StatMemoEntry<T> { mtimeMs: number; size: number; value: T }
+export interface StatMemoEntry<T> { mtimeMs: number; ctimeMs?: number; ino?: number; size: number; value: T }
+const statMatches = <T>(hit: StatMemoEntry<T> | undefined, st: Stats): hit is StatMemoEntry<T> => Boolean(hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && (hit.ino === undefined || hit.ino === st.ino) && (hit.ctimeMs === undefined || hit.ctimeMs === st.ctimeMs))
 const MAX_CACHE = 256
 const MAX_CACHED_BYTES = 512 * 1024
 const jsonCache = new Map<string, StatMemoEntry<unknown>>()
@@ -47,9 +48,9 @@ export function memoByStat<T>(cache: Map<string, StatMemoEntry<T>>, key: string,
   const st = statSafe(path)
   if (!st || !st.isFile()) { cache.delete(key); return null }
   const hit = cache.get(key)
-  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value
+  if (statMatches(hit, st)) return hit.value
   const value = load(st)
-  setBounded(cache, key, { mtimeMs: st.mtimeMs, size: st.size, value }, max)
+  setBounded(cache, key, { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, size: st.size, value }, max)
   return value
 }
 
@@ -60,10 +61,10 @@ export function readTextCached(path: string): string | null {
     try { return readFileSync(path, 'utf8') } catch { return null }
   }
   const hit = textCache.get(path)
-  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value
+  if (statMatches(hit, st)) return hit.value
   try {
     const value = readFileSync(path, 'utf8')
-    setBounded(textCache, path, { mtimeMs: st.mtimeMs, size: st.size, value })
+    setBounded(textCache, path, { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, size: st.size, value })
     return value
   } catch { return null }
 }
@@ -72,10 +73,10 @@ export function readJsonCached<T>(path: string, fallback: T): T {
   const st = statSafe(path)
   if (!st || !st.isFile()) { jsonCache.delete(path); return fallback }
   const hit = jsonCache.get(path)
-  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.value as T
+  if (statMatches(hit, st)) return hit.value as T
   try {
     const value = JSON.parse(readFileSync(path, 'utf8')) as T
-    if (st.size <= MAX_CACHED_BYTES) setBounded(jsonCache, path, { mtimeMs: st.mtimeMs, size: st.size, value })
+    if (st.size <= MAX_CACHED_BYTES) setBounded(jsonCache, path, { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, size: st.size, value })
     return value
   } catch { return fallback }
 }

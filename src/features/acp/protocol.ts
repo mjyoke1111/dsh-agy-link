@@ -15,7 +15,7 @@ export const createAcpStreamState = (): AcpStreamState => ({
 })
 
 const ACP_TERMINAL_STATUSES = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
-const ACP_CONTENT_MAX_CHARS = 20_000, TRAILING_WS_RE = /\s+$/
+const ACP_CONTENT_MAX_CHARS = 20_000, MAX_TOOL_ARGS_CACHE = 512, TRAILING_WS_RE = /\s+$/
 const DSH_REJECT_REASON = 'DSH approval rejected this call. The `never` session policy rejects all approval requests. Use an approval-enabled session preset if you want to review future requests.'
 const USAGE_KEY_PAIRS: ReadonlyArray<[keyof RawUsage, string, string]> = [
   ['input_tokens', 'inputTokens', 'input_tokens'], ['output_tokens', 'outputTokens', 'output_tokens'],
@@ -56,15 +56,20 @@ export function extractAcpToolOutput(update: Record<string, unknown>): string | 
   if (typeof update.rawOutput === 'string') return update.rawOutput
   const ro = asObj(update.rawOutput)
   if (ro) {
-    if (typeof ro.output === 'string') return ro.output
-    if (typeof ro.text === 'string') return ro.text
-    if (typeof ro.result === 'string') return ro.result
+    if (typeof ro.output === 'string' && ro.output !== '') return ro.output
+    if (typeof ro.text === 'string' && ro.text !== '') return ro.text
+    if (typeof ro.result === 'string' && ro.result !== '') return ro.result
   }
   if (Array.isArray(update.content)) {
     const parts = update.content.map(renderAcpContentBlock).filter(Boolean).map(clipContent)
     if (parts.length > 0) return parts.join('\n')
   }
-  if (ro) { try { return JSON.stringify(ro) } catch { return undefined } }
+  if (ro) {
+    if (typeof ro.output === 'string') return ro.output
+    if (typeof ro.text === 'string') return ro.text
+    if (typeof ro.result === 'string') return ro.result
+    try { return JSON.stringify(ro) } catch { return undefined }
+  }
   return undefined
 }
 
@@ -110,6 +115,8 @@ export function acpUpdateToAgyEvents(sessionId: string, update: Record<string, u
     const prev = state.toolArgsByCallId.get(callId)
     const name = typeof update.name === 'string' && update.name ? update.name : (prev?.name ?? (typeof update.title === 'string' ? update.title : 'tool'))
     const args = update.rawInput ?? update.args ?? prev?.args ?? {}
+    if (state.toolArgsByCallId.has(callId)) state.toolArgsByCallId.delete(callId)
+    else if (state.toolArgsByCallId.size >= MAX_TOOL_ARGS_CACHE) { const oldest = state.toolArgsByCallId.keys().next().value; if (oldest !== undefined) state.toolArgsByCallId.delete(oldest) }
     state.toolArgsByCallId.set(callId, { name, args })
     const rawStatus = typeof update.status === 'string' ? update.status.toLowerCase() : ''
     const stepState = rawStatus === 'completed' ? 'DONE' : (rawStatus === 'failed' || rawStatus === 'error') ? 'ERROR' : (rawStatus === 'cancelled' || rawStatus === 'canceled') ? 'CANCELED' : 'ACTIVE'

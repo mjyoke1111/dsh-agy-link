@@ -1,0 +1,26 @@
+[package]
+name = "agy-link-fast"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Rust N-API v3 hot-path accelerator for dsh-agy-link: ACP NDJSON framing & event extraction, 64-char tool-alias compaction/hashing, and background task/schedule signal scanning."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+memchr = "2.7"
+napi = { version = "2.16", default-features = false, features = ["napi3"] }
+napi-derive = "2.16"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[build-dependencies]
+napi-build = "2.1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

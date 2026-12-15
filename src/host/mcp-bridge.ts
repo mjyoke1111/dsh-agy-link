@@ -133,6 +133,7 @@ export function startMcpBridge(opts: {
           const agent = step?.agent ?? await resolveSessionAgent(req), controller = new AbortController()
           const abortIfOpen = (): void => { if (!res.writableEnded) controller.abort() }
           req.once('aborted', abortIfOpen); res.once('close', abortIfOpen)
+          try {
           const agentSchemas = step ? undefined : svc.schemas(agent)
           const isPtc = !step && !!agentSchemas?.some((t) => t.name === 'run_code')
           const execSignal = step ? AbortSignal.any([controller.signal, step.signal]) : controller.signal
@@ -175,6 +176,7 @@ export function startMcpBridge(opts: {
           audit('ok caller=' + (agent === undefined ? 'none' : 'agent'))
           const content = extractBridgeContentBlocks(first.settled)
           return sendJson(res, 200, { ok: true, text: resultText(first.settled), ...(content ? { content } : {}) })
+          } finally { req.off('aborted', abortIfOpen); res.off('close', abortIfOpen) }
         } catch (e) { audit('failed: ' + String(e).slice(0, 200)); return sendJson(res, 422, { ok: false, error: String(e) }) }
       }
       sendJson(res, 404, { error: 'not found' })

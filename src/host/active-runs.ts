@@ -19,10 +19,13 @@ export class ActiveRunTracker {
   register(sessionKey: string, rec: RunRecording): void {
     const gen = ++this.genSeq
     this.recGen.set(rec, gen)
+    this.latestGen.delete(sessionKey)
     this.latestGen.set(sessionKey, gen)
     if (this.latestGen.size > 256) {
-      const oldest = this.latestGen.keys().next().value
-      if (oldest !== undefined && oldest !== sessionKey && !this.active.has(oldest)) this.latestGen.delete(oldest)
+      for (const k of this.latestGen.keys()) {
+        if (this.latestGen.size <= 256) break
+        if (k !== sessionKey && !this.active.has(k)) this.latestGen.delete(k)
+      }
     }
     this.active.set(sessionKey, rec)
   }

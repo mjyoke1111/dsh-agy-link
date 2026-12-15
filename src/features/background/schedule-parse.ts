@@ -1,5 +1,6 @@
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { isAgyLinkNoticeSource } from '../../common/agy-link-source.ts'
+import { extractTaskIdFast, hasBackgroundHandoffFast, isTaskFinishedFast } from '../../common/native-fast.ts'
 import type { ReadableRecordingLike } from '../../common/background-types.ts'
 import type { AgyEvent } from '../../common/types.ts'
 import { pick, unwrapMcpTool } from '../../provider/mirror/args.ts'
@@ -8,8 +9,6 @@ const BACKGROUND_TOOL_NAMES = new Set(['run_command', 'bash', 'execute_command',
 const ACP_LIVE_STATUSES = new Set(['pending', 'in_progress', 'running', 'active'])
 const TERMINAL_STATES = new Set(['done', 'error', 'canceled', 'cancelled'])
 const FAILED_STATES = new Set(['error', 'failed', 'canceled', 'cancelled'])
-const BACKGROUND_HANDOFF_RE = /running as a background task|background task with task id:/i
-const TASK_FINISHED_RE = /(?:finished with (?:result|status)|exited with code \d+|\[exit code \d+\])/i
 const TASK_ID_RE = /\b(task-\d+)\b/i
 const WS_RE = /\s+/g
 
@@ -42,14 +41,17 @@ const isStillLive = (state?: string, rawStatus?: string): boolean => {
   return !TERMINAL_STATES.has(m) && (ACP_LIVE_STATUSES.has(m) || ACP_LIVE_STATUSES.has((rawStatus ?? '').toLowerCase()))
 }
 const isFailedState = (state?: string, rawStatus?: string): boolean => FAILED_STATES.has((state ?? '').toLowerCase()) || FAILED_STATES.has((rawStatus ?? '').toLowerCase())
-const normalizeTaskToken = (raw: string): string => TASK_ID_RE.exec(raw)?.[1]?.toLowerCase() ?? raw.trim().toLowerCase()
+const normalizeTaskToken = (raw: string): string => extractTaskIdFast(raw) ?? raw.trim().toLowerCase()
+export const hasBackgroundHandoffText = (out: string): boolean => hasBackgroundHandoffFast(out)
 const isDetachedBg = (name: string, input: Record<string, unknown>, out: string): boolean =>
-  BACKGROUND_HANDOFF_RE.test(out) || (BACKGROUND_TOOL_NAMES.has(name) && boolArg(input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background'))
+  hasBackgroundHandoffText(out)
+  || (typeof input.bgTaskId === 'string' && input.bgTaskId.trim() !== '')
+  || (BACKGROUND_TOOL_NAMES.has(name) && boolArg(input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background'))
 
 function hasBgHint(input: Record<string, unknown>, ev: Extract<AgyEvent, { kind: 'step' }>): boolean {
   if (typeof input.bgTaskId === 'string' || boolArg(input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')) return true
   const text = stepText(ev)
-  if (BACKGROUND_HANDOFF_RE.test(text) || TASK_ID_RE.test(text)) return true
+  if (hasBackgroundHandoffText(text) || extractTaskIdFast(text) !== undefined) return true
   try { return TASK_ID_RE.test(JSON.stringify(input)) } catch { return false }
 }
 
@@ -107,7 +109,7 @@ export function extractAttemptBackgroundSignals(rec: ReadableRecordingLike, now 
       const later = rec.eventAt(j)
       if (!later || later.kind !== 'step') continue
       const text = stepText(later)
-      if (text && text.toLowerCase().includes(token) && TASK_FINISHED_RE.test(text)) return true
+      if (text && text.toLowerCase().includes(token) && isTaskFinishedFast(text)) return true
     }
     return false
   }
@@ -117,7 +119,7 @@ export function extractAttemptBackgroundSignals(rec: ReadableRecordingLike, now 
     if (isFailedState(call.event.state, call.event.rawStatus)) continue
     const output = stepText(call.event), stillLive = isStillLive(call.event.state, call.event.rawStatus), detached = !stillLive && isDetachedBg(call.name, call.input, output)
     if (!stillLive && !detached) continue
-    const taskId = (TASK_ID_RE.exec(output) ?? TASK_ID_RE.exec(JSON.stringify(call.input)))?.[1] ?? (typeof call.input.bgTaskId === 'string' ? call.input.bgTaskId : undefined)
+    const taskId = extractTaskIdFast(output) ?? (TASK_ID_RE.exec(JSON.stringify(call.input))?.[1]?.toLowerCase()) ?? (typeof call.input.bgTaskId === 'string' ? call.input.bgTaskId : undefined)
     if ((!BACKGROUND_TOOL_NAMES.has(call.name) && !taskId && !detached) || (taskId && finishedInTurn(taskId, call.index))) continue
     const cmd = pick(call.input, 'CommandLine', 'command_line', 'command', 'cmd', 'Role', 'role', 'Description', 'description')
     backgroundTools.push({ stepKey: call.event.stepKey, toolName: call.toolName, ...(taskId ? { taskId } : {}), ...(detached ? { detached: true } : {}), summary: cmd ? clipText(cmd, 120) : (taskId ?? call.toolName) })

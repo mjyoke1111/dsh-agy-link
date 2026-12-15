@@ -25,6 +25,7 @@ export interface AcpPromptOutcome {
   failure: AttemptFailure | null; durationMs: number; stderr: string; rawErrText: string; runLogText: string
   silentTimeout: boolean; outcomeOverride?: RunOutcome; quotaFailover?: LiveQuotaFailoverState | null
   cooledInLiveFamilies?: ReadonlySet<ModelFamily>; empty: boolean; keyringJitter?: boolean; interruptedSubagents?: InterruptedSubagentRecord[]
+  scheduleReleased?: boolean
 }
 
 export function shouldSelfHealAcpResult(resEv: ReturnType<typeof acpPromptResultToAgyEvent>, flags: { sawText: boolean; sawThinking: boolean; sawTools: boolean }): boolean {

@@ -38,7 +38,7 @@ test('fast-io statSafe, readHeadBytes, readTailDelta, and stat-validated caches'
   const first = readJsonCached(jf, { n: 0 })
   assert.deepEqual(first, { n: 1 })
   assert.equal(readJsonCached(jf, { n: 0 }), first)
-  writeFileSync(jf, '{broken', 'utf8')
+  writeFileSync(jf, '{broken!', 'utf8')
   assert.deepEqual(readJsonCached(jf, { n: 9 }), { n: 9 })
 
   const cache = new Map()

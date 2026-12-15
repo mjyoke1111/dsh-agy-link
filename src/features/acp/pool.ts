@@ -78,7 +78,7 @@ export class AcpSessionPool {
       const victim = vk !== null ? this.procs.get(vk) : undefined
       if (!vk || !victim) break
       this.procs.delete(vk)
-      if (this.hasProtectedSession(victim)) this.drain(vk, victim, 'capacity'); else this.closeProc(victim, false)
+      if (this.hasProtectedSession(victim) || victim.hasActivePrompt?.() === true || this.activeWork.hasLiveWorkerChildrenSync(victim.pid)) this.drain(vk, victim, 'capacity'); else this.closeProc(victim, false)
     }
     const procOpts: AcpProcessOptions = {
       bin: req.bin, cwd: req.cwd, permissionMode: req.mode, sandbox: req.sandbox,
@@ -114,7 +114,7 @@ export class AcpSessionPool {
     let evicted = 0
     for (const [k, p] of [...this.procs.entries()]) {
       if (!match(k)) continue
-      if (this.hasProtectedSession(p)) this.drain(k, p, reason); else { this.procs.delete(k); this.closeProc(p, false) }
+      if (this.hasProtectedSession(p) || p.hasActivePrompt?.() === true || this.activeWork.hasLiveWorkerChildrenSync(p.pid)) this.drain(k, p, reason); else { this.procs.delete(k); this.closeProc(p, false) }
       evicted++
     }
     if (evicted > 0) this.ensureSweepTimer()
@@ -148,6 +148,10 @@ export class AcpSessionPool {
 
   noteAttemptSettled(sid: string, sessionKey: string, rec: ReadableRecordingLike, accountHome?: string, now = Date.now()): void { this.activeWork.noteAttemptSettled(sid, sessionKey, rec, accountHome, now) }
   isSessionProtected(acpSessionId: string, now = Date.now()): boolean { return this.retainedSessions.has(acpSessionId) || this.activeWork.isSessionProtected(acpSessionId, now) }
+  hasBackgroundWorkFor(acpSessionId: string, proc?: Pick<AcpProcess, 'pid'>, now = Date.now()): boolean {
+    return this.retainedSessions.has(acpSessionId) || this.activeWork.hasLiveBackgroundWork(acpSessionId, now) || this.activeWork.hasRecentWorkerChildren(proc?.pid)
+  }
+  hasLiveWorkerChildren(proc: Pick<AcpProcess, 'pid'>): boolean | Promise<boolean> { return this.activeWork.hasLiveWorkerChildren(proc.pid) }
   hasActiveWorkForSession(sessionKey: string, now = Date.now()): boolean { return this.activeWork.hasProtectedDshSession(sessionKey, now) }
   noteSlotOverwrite(): void { this.slotOverwriteDetectedCount += 1 }
   noteSlotRecovery(at = Date.now()): void { this.lastSlotRecoveryAt = at }
@@ -161,7 +165,7 @@ export class AcpSessionPool {
 
   private sessionsOn(proc: AcpProcess): AcpDrainSession[] {
     const out: AcpDrainSession[] = []
-    for (const [sid, info] of this.retainedSessions) if (proc.hasOpenSession(sid)) out.push({ acpSessionId: sid, sessionKey: info.sessionKey })
+    if (typeof (proc as unknown as { hasOpenSession?: unknown }).hasOpenSession === 'function') for (const [sid, info] of this.retainedSessions) if (proc.hasOpenSession(sid)) out.push({ acpSessionId: sid, sessionKey: info.sessionKey })
     return out
   }
 
@@ -173,7 +177,7 @@ export class AcpSessionPool {
     let closed = 0
     for (const [id, e] of [...this.draining.entries()]) {
       if (!e.proc.isAlive()) { this.draining.delete(id); continue }
-      if (!this.hasProtectedSession(e.proc, now) && e.proc.hasActivePrompt?.() !== true) {
+      if (!this.hasProtectedSession(e.proc, now) && e.proc.hasActivePrompt?.() !== true && !this.activeWork.hasRecentWorkerChildren(e.proc.pid)) {
         this.draining.delete(id); this.closeProc(e.proc, false)
         this.opts.log?.(`[acp-pool] closed drained ${e.key} — no background work left`)
         this.fireDrainClosed([e.key], e.sessions, e.reason, false); closed++
@@ -206,9 +210,29 @@ export class AcpSessionPool {
       if (!p.isAlive()) { this.procs.delete(k); this.closeProc(p, false); evicted++; continue }
       if (this.shouldEvict(p, now)) candidates.push([k, p])
     }
+    const DRAIN_PFX = '__drain__:'
+    for (const [id, e] of [...this.draining.entries()]) {
+      if (e.proc.isAlive() && now < e.deadline && !this.hasProtectedSession(e.proc, now) && e.proc.hasActivePrompt?.() !== true && this.activeWork.hasRecentWorkerChildren(e.proc.pid)) {
+        candidates.push([DRAIN_PFX + id, e.proc])
+      }
+    }
     evicted += this.activeWork.reconcileIdleCandidates(candidates, now, {
-      canEvict: (k, p, ts) => this.procs.get(k) === p && p.isAlive() && this.shouldEvict(p, ts),
+      canEvict: (k, p, ts) => {
+        if (k.startsWith(DRAIN_PFX)) {
+          const e = this.draining.get(k.slice(DRAIN_PFX.length))
+          return Boolean(e && e.proc === p && p.isAlive() && !this.hasProtectedSession(p, ts) && p.hasActivePrompt?.() !== true)
+        }
+        return this.procs.get(k) === p && p.isAlive() && this.shouldEvict(p, ts)
+      },
       evict: (k, p, ts) => {
+        if (k.startsWith(DRAIN_PFX)) {
+          const id = k.slice(DRAIN_PFX.length), e = this.draining.get(id)
+          if (!e) return
+          this.draining.delete(id); this.closeProc(e.proc, false)
+          this.opts.log?.(`[acp-pool] closed drained ${e.key} — no background work left`)
+          this.fireDrainClosed([e.key], e.sessions, e.reason, false); this.stopSweepTimerIfEmpty()
+          return
+        }
         this.opts.log?.(`[acp-pool] evicting idle pid=${p.pid} after ${Math.floor((ts - p.lastUsedAt) / 1_000)}s`)
         this.procs.delete(k); this.closeProc(p, false); this.stopSweepTimerIfEmpty()
       },
@@ -218,7 +242,7 @@ export class AcpSessionPool {
   }
 
   retireProcess(proc: AcpProcess, reason = 'retire'): void {
-    if (proc.isAlive() && proc.hasActivePrompt?.() === true) {
+    if (proc.isAlive() && (proc.hasActivePrompt?.() === true || this.hasProtectedSession(proc) || this.activeWork.hasLiveWorkerChildrenSync(proc.pid))) {
       for (const e of this.draining.values()) if (e.proc === proc) return
       let procKey = 'retired'
       for (const [k, p] of this.procs) if (p === proc) { procKey = k; break }
