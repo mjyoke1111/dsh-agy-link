@@ -14,7 +14,7 @@ import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 export type { AcpDrainClosedInfo, AcpDrainExpiredInfo, AcpDrainSession, AcpPoolOptions } from './pool-types.ts'
 
 type AcquireReq = {
-  bin: string; cwd: string; env?: NodeJS.ProcessEnv; accountId?: string; mode: PermissionMode
+  bin: string; cwd: string; env?: NodeJS.ProcessEnv; sessionKey?: string; accountId?: string; mode: PermissionMode
   sandbox: boolean; agent: string; addDirs?: readonly string[]; preemptAutoUpdate?: boolean
   expectedEmail?: string; expectedIsolated?: boolean; usesSharedSlot?: boolean; settingsTag?: string
 }
@@ -47,10 +47,12 @@ export class AcpSessionPool {
     }
   }
 
-  private keyFor(opts: { env?: NodeJS.ProcessEnv; accountId?: string; mode: PermissionMode; sandbox: boolean; agent: string; settingsTag?: string; cwd?: string }): string {
+  private keyFor(opts: { env?: NodeJS.ProcessEnv; sessionKey?: string; accountId?: string; mode: PermissionMode; sandbox: boolean; agent: string; settingsTag?: string; cwd?: string }): string {
     const scope = opts.env?.DSH_MCP_ROUTE, wsl = process.platform === 'win32' && isWslUncPath(opts.cwd) ? '|wsl' : ''
     const base = `${opts.accountId || 'primary'}|${opts.mode}|${opts.sandbox ? '1' : '0'}|${opts.agent}|${opts.settingsTag ?? ''}${wsl}`
-    return scope ? base + '|scope:' + createHash('sha256').update(scope).digest('hex') : base
+    if (!scope) return base
+    const sessionId = opts.sessionKey?.trim() || ''
+    return base + (sessionId ? '|session:' + createHash('sha256').update(sessionId).digest('hex') : '|scope:' + createHash('sha256').update(scope).digest('hex'))
   }
 
   private drainBudgetMs(): number {

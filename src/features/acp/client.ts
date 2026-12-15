@@ -41,9 +41,10 @@ export class AcpProcess extends EventEmitter {
   private alive = false; private supportsInlineImages = false; private supportsSysPromptAppend = false
   private activePrompts = 0; private availableCommands: AvailableCommand[] = []
   private observedTier: AccountPlanTier | undefined; private initPromise: Promise<Record<string, unknown>> | null = null
+  readonly processRoute: string | undefined
   lastUsedAt = Date.now()
 
-  constructor(private readonly opts: AcpProcessOptions) { super() }
+  constructor(private readonly opts: AcpProcessOptions) { super(); this.processRoute = opts.env?.DSH_MCP_ROUTE }
 
   isAlive(): boolean { return this.alive && this.child !== null }
   get advertisedCommands(): readonly AvailableCommand[] { return this.availableCommands }

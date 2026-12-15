@@ -42,6 +42,7 @@ export interface AttemptDeps {
   dropFailoverBudget: (sessionKey: string) => void; clearRateLimitFailover: (sessionKey: string) => void
   sharesSingleEgress: () => boolean; lastAccountSpawnTime: Map<string, number>; minSpawnIntervalMs: number
   spawnLimiter?: SpawnLimiter; runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
+  bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
   onAcpModels?: (modelIds: readonly string[], accountId?: string) => void; agyVersion?: () => string | null
   resolveAgyVersion?: () => Promise<string | null>; backgroundObserver?: BackgroundTurnObserver
   appendAcpNotice?: (sessionKey: string, notice: AcpSessionNotice) => void

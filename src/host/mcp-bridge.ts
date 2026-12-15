@@ -18,7 +18,7 @@ import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune
 import { unwrapForeignServers } from './mcp-sanitize.ts'
 import { AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
 import { readJsonBody } from './read-json-body.ts'
-import { handleToolChangeRoute, ToolChangeHub } from './tool-change-hub.ts'
+import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub } from './tool-change-hub.ts'
 
 export { toMcpName } from '../common/bridge-tools.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, sanitizeShimPath, syncStandaloneSchemaDoctor, pruneDeadBridgeEntries }
@@ -29,8 +29,11 @@ export interface ToolsServiceLike {
 }
 export interface McpBridge {
   bridgeScript: string; token: string; url: string; port: number
-  noteToolsChanged(): void; toolsEpoch(): number; close(): Promise<void>
+  noteToolsChanged(): void; toolsEpoch(): number
+  bindProcessRoute?(processRoute: string, stepRoute: string): () => void
+  close(): Promise<void>
 }
+export type StartedMcpBridge = McpBridge & { bindProcessRoute(processRoute: string, stepRoute: string): () => void }
 export interface BridgeRegistryState {
   bridge: McpBridge | null; restores: Array<() => void>; doctorRestores?: Array<() => void>; log?: (message: string) => void
 }
@@ -80,7 +83,7 @@ export function startMcpBridge(opts: {
   resolveAgent?: (sessionId: string) => unknown | Promise<unknown>
   resolveStep?: (token: string) => BridgeStep | undefined
   log?: (msg: string) => void; maxBodyBytes?: number
-}): Promise<McpBridge> {
+}): Promise<StartedMcpBridge> {
   const toolPolicy = () => bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
   const resolveSessionAgent = async (req: IncomingMessage): Promise<unknown> => {
     const id = String(req.headers['x-dsh-session'] ?? '')
@@ -91,14 +94,17 @@ export function startMcpBridge(opts: {
   const token = randomBytes(24).toString('hex')
   const expectedAuthBuf = Buffer.from('Bearer ' + token, 'utf8')
   const toolChanges = new ToolChangeHub()
+  const routeAliases = createProcessRouteAliases(() => toolChanges.noteChanged())
+  const bindProcessRoute = routeAliases.bind
   const server: Server = createServer((req, res) => {
     void (async () => {
       const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1'), url = parsedUrl.pathname
       if (!bearerMatches(String(req.headers['authorization'] ?? ''), expectedAuthBuf)) return sendJson(res, 401, { error: 'unauthorized' })
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
-      const route = String(req.headers['x-dsh-route'] ?? '')
+      const rawRoute = String(req.headers['x-dsh-route'] ?? '')
+      const resolveBoundStep = () => opts.resolveStep?.(routeAliases.resolve(rawRoute))
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
-        const step = opts.resolveStep?.(route), noStep = !!opts.resolveStep && !step
+        const step = resolveBoundStep(), noStep = !!opts.resolveStep && !step
         const svc = opts.tools()
         if (!svc) return sendJson(res, 503, { error: 'tools service unavailable' })
         const schemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
@@ -120,7 +126,7 @@ export function startMcpBridge(opts: {
         if (body.invalid) return sendJson(res, 400, { error: 'invalid JSON' })
         const parsed = body.value as { dshName?: unknown; arguments?: unknown }, svc = opts.tools()
         if (!svc) return sendJson(res, 503, { error: 'tools service unavailable' })
-        const step = opts.resolveStep?.(route), noStep = !!opts.resolveStep && !step
+        const step = resolveBoundStep(), noStep = !!opts.resolveStep && !step
         const dshName = typeof parsed.dshName === 'string' ? parsed.dshName : ''
         if (!dshName || INTERNAL_TOOL_NAMES.has(dshName) || (dshName === 'run_code' && !step && !noStep)) return sendJson(res, 400, { error: 'bad tool name' })
         if (noStep) return sendJson(res, 403, { error: 'tool unavailable for this session step', reason: 'no-step-binding', epoch: toolChanges.current() })
@@ -191,7 +197,8 @@ export function startMcpBridge(opts: {
       resolve({
         bridgeScript: opts.bridgeScript, token, url: 'http://127.0.0.1:' + port, port,
         noteToolsChanged: () => toolChanges.noteChanged(), toolsEpoch: () => toolChanges.current(),
-        close: () => new Promise<void>((done) => { toolChanges.releaseAll(); server.close(() => done()) }),
+        bindProcessRoute,
+        close: () => new Promise<void>((done) => { routeAliases.clear(); toolChanges.releaseAll(); server.close(() => done()) }),
       })
     })
   })
