@@ -12,7 +12,8 @@ const BASE_HEADERS = {
   'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN,
   ...(SESSION ? { 'X-DSH-Session': SESSION } : {}), ...(ROUTE ? { 'X-DSH-Route': ROUTE } : {}),
 }
-let toolsEpoch = -1, watchingTools = false, bridgeStopped = false
+let toolsEpoch = -1, watchingTools = false, bridgeStopped = false, lastToolsKey = null
+const publicTools = (tools) => tools.map(({ _dshName, ...t }) => t)
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n')
 
 function post(path, body) {
@@ -100,7 +101,19 @@ async function watchTools() {
       if (bridgeStopped) break
       if (res.status === 200 && typeof res.body?.epoch === 'number') {
         const next = res.body.epoch
-        if (toolsEpoch !== -1 && next !== toolsEpoch) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+        if (toolsEpoch !== -1 && next !== toolsEpoch) {
+          let notify = true
+          try {
+            const snapshot = await fetchTools()
+            if (snapshot.reason === 'no-step-binding') notify = false
+            else {
+              const nextKey = JSON.stringify(publicTools(snapshot.tools))
+              if (ROUTE !== '' && lastToolsKey !== null && nextKey === lastToolsKey) notify = false
+              lastToolsKey = nextKey
+            }
+          } catch { /* fallback to notify so real changes aren't missed */ }
+          if (notify) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+        }
         toolsEpoch = next; continue
       }
     } catch { /* host restarting */ }
@@ -116,7 +129,11 @@ async function handle(id, method, params) {
     return
   }
   if (method.startsWith('notifications/')) return
-  if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: (await fetchTools()).tools.map(({ _dshName, ...t }) => t) } })
+  if (method === 'tools/list') {
+    const res = await fetchTools(), pub = publicTools(res.tools)
+    if (res.reason !== 'no-step-binding') lastToolsKey = JSON.stringify(pub)
+    return send({ jsonrpc: '2.0', id, result: { tools: pub } })
+  }
   if (method === 'tools/call') {
     const name = params?.name, args = params?.arguments || {}, deadline = Date.now() + STEP_WAIT_MS
     let { hit, reason } = await resolveToolForCall(name, deadline)

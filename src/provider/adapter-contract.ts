@@ -41,6 +41,7 @@ export interface AgyAdapterDeps {
   effortUnsupported?: () => readonly string[]
   onEffortUnsupported?: (model: string) => void
   runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
+  bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
   agyVersion?: () => string | null
   resolveAgyVersion?: () => Promise<string | null>
   backgroundObserver?: BackgroundTurnObserver

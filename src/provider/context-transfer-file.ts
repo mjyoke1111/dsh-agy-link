@@ -14,14 +14,19 @@ export async function writeContextTransferFile(sessionKey: string, body: string)
   try {
     await mkdir(dir, { recursive: true })
     await sweepDir(dir, CONTEXT_FILE_TTL_MS)
+    if ((await lstat(file).catch(() => null))?.isFile()) {
+      const now = new Date()
+      try { await utimes(file, now, now) } catch { /* already valid */ }
+      return file
+    }
     await writeFile(temp, body, { flag: 'wx', mode: 0o400 })
     try {
       await rename(temp, file)
     } catch (error) {
-      if (process.platform !== 'win32' || !(await lstat(file).catch(() => null))?.isFile()) throw error
+      if (!(await lstat(file).catch(() => null))?.isFile()) throw error
       const now = new Date()
-      try { await utimes(file, now, now) } catch { return temp }
-      await rm(temp, { force: true })
+      try { await utimes(file, now, now) } catch { /* keep deterministic existing path */ }
+      await rm(temp, { force: true }).catch(() => {})
     }
     return file
   } catch {

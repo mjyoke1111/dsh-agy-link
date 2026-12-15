@@ -188,16 +188,24 @@ export async function runAcpAttempt(
   }
   const usesSharedSlot = process.platform === 'win32' && !(account?.dir && !account.systemHome && supportsSshIsolation(agyVer))
   let identityRetried = false, authRetried = false
+  let unbindRoute: (() => void) | undefined
+  const releaseRoute = (): void => { unbindRoute?.(); unbindRoute = undefined }
   for (;;) {
     try {
       const procAddDirs = mergeAddDirs(cfg.mediaDir ? [cfg.mediaDir] : [], cfg.addDirs)
       proc = pool.acquireProcess({
-        bin: input.bin, cwd: workspaceRoot, env, ...(account ? { accountId: account.id } : {}),
+        bin: input.bin, cwd: workspaceRoot, env,
+        ...(sessionKey && !input.isAux ? { sessionKey } : {}),
+        ...(account ? { accountId: account.id } : {}),
         mode: input.permissionMode, sandbox: input.sandbox ?? cfg.sandbox, agent: (input.agent ?? cfg.agent).trim(),
         ...(procAddDirs.length ? { addDirs: procAddDirs } : {}), preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
         ...(account?.email ? { expectedEmail: account.email } : {}), ...(account?.dir && !account.systemHome ? { expectedIsolated: true } : {}),
         ...(settingsTag !== undefined ? { settingsTag } : {}), usesSharedSlot,
       })
+      releaseRoute()
+      if (proc.processRoute && input.bridgeRoute && proc.processRoute !== input.bridgeRoute) {
+        unbindRoute = deps.bindBridgeRoute?.(proc.processRoute, input.bridgeRoute)
+      }
       const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
       const opened = await proc.openSession({
         cwd: resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot, ...(resumeId ? { resumeId } : {}),
@@ -212,6 +220,7 @@ export async function runAcpAttempt(
       if (Array.isArray(proc.advertisedModelIds) && proc.advertisedModelIds.length > 0) deps.onAcpModels?.(proc.advertisedModelIds, account?.id)
       break
     } catch (err) {
+      releaseRoute()
       const msg = err instanceof Error ? err.message : String(err)
       if (input.signal?.aborted) return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, msg)
       const identityFailure = identityFailureKind(msg)
@@ -240,29 +249,39 @@ export async function runAcpAttempt(
     }
   }
 
-  if (input.signal?.aborted) { proc.cancelSession(sid); return settleEarlyAbort(deps, input, slot, sid, 'request aborted after ACP session opened') }
+  let promptPromise: Promise<AcpPromptOutcome>
+  let recorder!: ReturnType<typeof createAttemptRecorder>
+  let handoff!: ReturnType<AttemptSlot['armHandoff']>
+  let gate!: Promise<'stream' | 'done' | 'timeout'>
+  try {
+    if (input.signal?.aborted) { releaseRoute(); proc.cancelSession(sid); return settleEarlyAbort(deps, input, slot, sid, 'request aborted after ACP session opened') }
 
-  const recorder = createAttemptRecorder(deps, cfg, account, sid, false)
-  beginOrchestrationTurn(input.isAux, sessionKey, sid)
-  recorder.rec.family = input.family; recorder.setTrackerSession?.(input.sessionKey); recorder.streamCid = sid
-  recorder.rec.requestAbort = () => { recorder.rec.markAbortRequested(); proc.cancelSession(sid) }
-  if (!input.isAux && sessionKey) deps.registerActiveRun(sessionKey, recorder.rec)
-  const handoff = slot.armHandoff(), initEv = { kind: 'init' as const, conversationId: sid, raw: { transport: 'acp' } }
-  recorder.rec.append(initEv); input.agyOnEvent?.(initEv)
+    recorder = createAttemptRecorder(deps, cfg, account, sid, false)
+    beginOrchestrationTurn(input.isAux, sessionKey, sid)
+    recorder.rec.family = input.family; recorder.setTrackerSession?.(input.sessionKey); recorder.streamCid = sid
+    recorder.rec.requestAbort = () => { recorder.rec.markAbortRequested(); proc.cancelSession(sid) }
+    if (!input.isAux && sessionKey) deps.registerActiveRun(sessionKey, recorder.rec)
+    handoff = slot.armHandoff()
+    const initEv = { kind: 'init' as const, conversationId: sid, raw: { transport: 'acp' } }
+    recorder.rec.append(initEv); input.agyOnEvent?.(initEv)
 
-  let gateSettled = false, releaseGate: (v: 'stream' | 'done' | 'timeout') => void = () => {}
-  const gate = new Promise<'stream' | 'done' | 'timeout'>((r) => { releaseGate = r })
-  const settleGate = (v: 'stream' | 'done' | 'timeout') => { if (!gateSettled) { gateSettled = true; releaseGate(v) } }
-  const gateTimer = setTimeout(() => settleGate('timeout'), FIRST_OUTPUT_GATE_MS); gateTimer.unref?.()
+    let gateSettled = false, releaseGate: (v: 'stream' | 'done' | 'timeout') => void = () => {}
+    gate = new Promise<'stream' | 'done' | 'timeout'>((r) => { releaseGate = r })
+    const settleGate = (v: 'stream' | 'done' | 'timeout') => { if (!gateSettled) { gateSettled = true; releaseGate(v) } }
+    const gateTimer = setTimeout(() => settleGate('timeout'), FIRST_OUTPUT_GATE_MS); gateTimer.unref?.()
 
-  const hasBgWork = () => pool.hasBackgroundWorkFor(sid, proc)
-  const promptPromise = runAcpPrompt({
-    deps, input, recorder, proc, sid, prompt, hasBackgroundWork: hasBgWork(),
-    checkBackgroundWork: () => hasBgWork() || pool.hasLiveWorkerChildren(proc), sessionStatus: openedStatus,
-    onFirstOutput: () => { persistInterimAcpBinding({ deps, input, recorder, sid }); settleGate('stream') },
-  })
-  const finishGate = () => { clearTimeout(gateTimer); settleGate('done') }
-  promptPromise.then(finishGate, finishGate)
+    const hasBgWork = () => pool.hasBackgroundWorkFor(sid, proc)
+    promptPromise = runAcpPrompt({
+      deps, input, recorder, proc, sid, prompt, hasBackgroundWork: hasBgWork(),
+      checkBackgroundWork: () => hasBgWork() || pool.hasLiveWorkerChildren(proc), sessionStatus: openedStatus,
+      onFirstOutput: () => { persistInterimAcpBinding({ deps, input, recorder, sid }); settleGate('stream') },
+    }).finally(releaseRoute)
+    const finishGate = () => { clearTimeout(gateTimer); settleGate('done') }
+    promptPromise.then(finishGate, finishGate)
+  } catch (err) {
+    releaseRoute()
+    throw err
+  }
 
   const retirePoisonedProc = (res: AcpPromptOutcome) => {
     if (res.scheduleReleased === true) return

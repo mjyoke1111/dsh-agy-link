@@ -39,3 +39,26 @@ export async function handleToolChangeRoute(hub: ToolChangeHub, req: IncomingMes
   }
   return false
 }
+
+export function createProcessRouteAliases(noteChanged: () => void): {
+  bind: (processRoute: string, stepRoute: string) => () => void
+  resolve: (rawRoute: string) => string
+  clear: () => void
+} {
+  const aliases = new Map<string, string>()
+  return {
+    bind(processRoute: string, stepRoute: string): () => void {
+      if (!processRoute || !stepRoute) return () => {}
+      aliases.set(processRoute, stepRoute)
+      noteChanged()
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        if (aliases.get(processRoute) === stepRoute) aliases.delete(processRoute)
+      }
+    },
+    resolve: (rawRoute: string): string => aliases.get(rawRoute) ?? rawRoute,
+    clear: (): void => { aliases.clear() },
+  }
+}

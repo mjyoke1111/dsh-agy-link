@@ -249,7 +249,7 @@ export class AgyAdapter extends LlmAdapter {
       dropFailoverBudget: (k) => this.failover.dropBudget(k), clearRateLimitFailover: (k) => this.failover.clearRateLimit(k),
       sharesSingleEgress: () => this.sharesSingleEgress(), lastAccountSpawnTime: this.lastAccountSpawnTime, minSpawnIntervalMs: this.minSpawnIntervalMs, spawnLimiter: this.spawnLimiter,
       ...(d.onAccountUsed ? { onAccountUsed: d.onAccountUsed } : {}), ...(d.ensureFreshToken ? { ensureFreshToken: d.ensureFreshToken } : {}),
-      ...(d.runAcp ? { runAcp: d.runAcp } : {}), ...(d.agyVersion ? { agyVersion: d.agyVersion } : {}), ...(d.resolveAgyVersion ? { resolveAgyVersion: d.resolveAgyVersion } : {}),
+      ...(d.runAcp ? { runAcp: d.runAcp } : {}), ...(d.bindBridgeRoute ? { bindBridgeRoute: d.bindBridgeRoute } : {}), ...(d.agyVersion ? { agyVersion: d.agyVersion } : {}), ...(d.resolveAgyVersion ? { resolveAgyVersion: d.resolveAgyVersion } : {}),
       ...(d.backgroundObserver ? { backgroundObserver: d.backgroundObserver } : {}), ...(d.appendAcpNotice ? { appendAcpNotice: d.appendAcpNotice } : {}),
       ...(d.noteAcpReport ? { noteAcpReport: d.noteAcpReport } : {}), ...(d.reinstallCredentialSlot ? { reinstallCredentialSlot: d.reinstallCredentialSlot } : {}),
     }
