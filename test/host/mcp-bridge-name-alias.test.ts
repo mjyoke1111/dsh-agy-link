@@ -136,6 +136,39 @@ test('tools/call still resolves a raw (unaliased) name for backward compatibilit
   })
 })
 
+test('tools/list deterministically compacts & hashes >44-char non-github MCP tool names and round-trips /call', async () => {
+  const longRaw = 'mcp__enterprise_cluster_manager__synchronize_distributed_workflow_pipelines_v2'
+  const extraTools = [...RAW_TOOLS, { name: longRaw, dshName: longRaw, description: 'long op', inputSchema: { type: 'object' } }]
+  let lastCallBody = ''
+  await withMockBridgeTarget((path, body) => {
+    if (path === '/tools') return { status: 200, contentType: 'application/json', body: JSON.stringify({ tools: extraTools }) }
+    if (path === '/call') { lastCallBody = body; return { status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, content: [{ type: 'text', text: 'synced' }] }) } }
+    return { status: 404, body: 'not found' }
+  }, async (url) => {
+    const child = spawn(process.execPath, [resolve('src/host/bridge.mjs')], { env: { DSH_MCP_URL: url, DSH_MCP_TOKEN: 'tok' } })
+    const closed = once(child, 'exit')
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+    const rpc = async (id: number, method: string, params: unknown) => {
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+      return JSON.parse((await lines.next()).value!)
+    }
+    try {
+      const listRes = await rpc(1, 'tools/list', {})
+      const names = (listRes.result.tools as Array<{ name: string }>).map((t) => t.name)
+      const compacted = names.find((n) => n.startsWith('mcp__enterprise_cluster_manager'))
+      assert.ok(compacted, 'expected deterministically compacted alias for long tool name')
+      assert.ok(compacted.length <= 44, `compacted alias too long: ${compacted.length}`)
+      assert.match(ACP_PREFIX + compacted, /^[a-zA-Z0-9_-]{1,64}$/)
+      const callRes = await rpc(2, 'tools/call', { name: compacted, arguments: { dryRun: true } })
+      assert.equal(callRes.result.isError, undefined)
+      assert.equal((JSON.parse(lastCallBody) as { dshName: string }).dshName, longRaw)
+    } finally {
+      child.stdin.end()
+      await closed
+    }
+  })
+})
+
 test('step-wait default is 15s (overridable via DSH_MCP_STEP_WAIT_MS)', async () => {
   const src = await import('node:fs').then((fs) => fs.readFileSync(resolve('src/host/bridge.mjs'), 'utf8'))
   assert.match(src, /: 15_000\b/)

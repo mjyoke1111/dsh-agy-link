@@ -255,6 +255,10 @@ test('bin resolves a configured executable and setOverride resets the bin cache'
 })
 
 test('bin returns null when no agy candidate exists', (t) => {
+  if (existsSync('/usr/local/bin/agy') || existsSync('/opt/homebrew/bin/agy')) {
+    t.skip('system-wide agy binary present outside sandbox PATH/HOME')
+    return
+  }
   sandbox(t) // PATH='' and HOME=temp => no ~/.local/bin/agy and no absolute hits
   const services = createHostServices(asCtx({}), {})
   assert.equal(services.bin(), null)

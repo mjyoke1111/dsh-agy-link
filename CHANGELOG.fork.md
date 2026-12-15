@@ -1,3 +1,26 @@
+## v0.6.138-plus.8 (2026-12-15)
+
+### ACP Schedule/Background Protection, Ponytail Reliability Audit & Rust N-API v3 Accelerator (`rust/agy-link-fast`)
+- **ACP schedule-release vs. live background worker protection (`src/features/acp/{active-work,pool,protocol,run-attempt,settle,turn}.ts`, `src/features/background/schedule-parse.ts`):**
+  - Eliminated double `session/cancel` + spurious `retireProcess` → `killTree` SIGTERM on normal `_agyScheduleRelease`, keeping warm ACP processes alive for follow-up turns.
+  - Added multi-turn background handoff detection across `run_command` outputs (`update.content` fallback when `rawOutput.output` is empty), brain task tracking (`listActiveTasksInBrain`), and async process-table worker checks (`hasLiveWorkerChildren`) so calling `schedule(DurationSeconds=...)` while background jobs run never kills active workers.
+  - Added 11 regression tests in `test/features/acp/acp-schedule-bg-protection.test.ts`.
+- **Ponytail Audit reliability & leak fixes:**
+  - `src/features/acp/turn.ts`: Filtered `finishScheduleRelease()` `delayMs` strictly to completed non-failed schedules so a failed long schedule never inflates wakeup delay.
+  - `src/features/acp/client.ts`: Advanced NDJSON framing buffer before listener dispatch, isolated throwing session listeners, guarded `handleServerRequest` writes against closed pipes, detached `closeGracefully` timeout `'exit'` listener, and cleared stale `initPromise`/handler maps on child close.
+  - `src/features/acp/active-work.ts` & `src/features/acp/pool.ts`: Added expired-session pruning (`pruneExpired`) with 512-entry cap in `ActiveWorkGuard.sessions`, and protected live-worker / active-prompt processes during capacity & account-switch evictions.
+  - `src/features/acp/protocol.ts`: Capped `AcpStreamState.toolArgsByCallId` at 512 LRU entries on large multi-hundred-tool turns.
+  - `src/host/active-runs.ts`: Fixed unbounded `latestGen` map growth when the oldest session remains active (LRU refresh + scan eviction).
+  - `src/host/external-lease.ts`: Fixed TOCTOU stale-cache read in `removeLinkEndpoint()` by reading `.link-endpoint.json` directly instead of through `readJsonCached`, and added `ino` + `ctimeMs` validation in `src/common/fast-io.ts`.
+  - `src/host/read-json-body.ts`, `src/host/mcp-bridge.ts`, `src/transport/http/routes/btw.ts`: Detached stream/socket event listeners cleanly on settlement/cleanup.
+  - `src/host/bridge.mjs` & `src/common/bridge-tools.ts`: Generalized deterministic FNV-1a 32-bit tool-alias compaction/hashing so *any* mirrored MCP tool name (not just `gh_`/`ghm_`) stays within Antigravity's 64-char composed-name regex while round-tripping `/call` to the original `dshName`.
+- **Rust N-API v3 hot-path crate (`rust/agy-link-fast` + `src/common/native-fast.ts`):**
+  - Built fat-LTO stripped Rust N-API v3 crate (`0` clippy warnings, `6/6` Rust release tests) with 100% parity pure-TS fallback (`AGY_LINK_FORCE_JS=1`) and reproducible `scripts/bench-rust-fast.mjs` on Node `v24.24.0`:
+    - ACP JSON-RPC NDJSON framing & event extraction (20k lines / 4.2 MB): **27.43 ms → 9.69 ms (2.83x faster)**
+    - 64-char tool-alias compaction, FNV-1a hashing & dedup (50k tools): **46.31 ms → 21.96 ms (2.11x faster)**
+    - Background task & schedule signal scanning (50k records): **23.56 ms → 9.26 ms (2.54x faster)**
+  - Verified full test suite in **both** native Rust mode and `AGY_LINK_FORCE_JS=1` mode (**2,391 passed, 0 failed**).
+
 ## v0.6.138-plus.7 (2026-12-07)
 
 ### Antigravity Tool-Name Rejection Fix (`gh_` / `ghm_` Aliases) & Longer Step-Wait Budget

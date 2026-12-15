@@ -1,10 +1,10 @@
 // External credential leases letting outside agy runners participate in slot coordination.
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
-import { clearFastIoCaches, readJsonCached, statSafe } from '../common/fast-io.ts'
+import { clearFastIoCaches, statSafe } from '../common/fast-io.ts'
 import type { PluginConfig } from '../common/types.ts'
 import { modelFamilyOf, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import { isAccountCriticalAuth } from '../common/quota-bench.ts'
@@ -212,7 +212,9 @@ export function writeLinkEndpoint(poolDir: string, port: number, token: string, 
 }
 
 export function removeLinkEndpoint(poolDir: string, endpoint: LinkEndpoint): boolean {
-  const file = linkEndpointPath(poolDir), current = readJsonCached<Partial<LinkEndpoint> | null>(file, null)
+  const file = linkEndpointPath(poolDir)
+  let current: Partial<LinkEndpoint> | null = null
+  try { const parsed: unknown = JSON.parse(readFileSync(file, 'utf8')); if (parsed && typeof parsed === 'object') current = parsed as Partial<LinkEndpoint> } catch { return false }
   if (!current || current.pid !== endpoint.pid || current.url !== endpoint.url) return false
   try { rmSync(file, { force: true }); clearFastIoCaches(); return true } catch { return false }
 }

@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { frameNdjsonChunk } from '../../common/native-fast.ts'
 import { parseAcpPlanTier } from '../../common/plan-tier.ts'
 import type { AccountPlanTier } from '../../common/pool-types.ts'
 import { raceAbort, type PermissionMode } from '../../common/types.ts'
@@ -99,11 +100,12 @@ export class AcpProcess extends EventEmitter {
     child.stderr?.on('data', (chunk: Buffer) => this.appendStderr(errDec.push(chunk)))
     child.on('close', (code, sig) => {
       this.consumeStdout(outDec.flush() + '\n'); this.appendStderr(errDec.flush())
-      this.alive = false; this.child = null
+      this.alive = false; this.child = null; this.initPromise = null; this.buffer = ''; this.droppingOversizedLine = false
       const tail = this.stderr.slice(-240).trim()
       const err = new Error(`agy acp exited (code=${String(code)}, signal=${String(sig)})${tail ? `: ${tail}` : ''}`)
       for (const p of this.pending.values()) { if (p.timer) clearTimeout(p.timer); p.cleanup?.(); p.reject(err) }
       this.pending.clear(); this.openSessions.clear(); this.sessionConfigs.clear(); this.sessionModels.clear()
+      this.rebuiltSessions.clear(); this.sessionListeners.clear(); this.permissionHandlers.clear(); this.permissionDeniers.clear()
       this.emit('exit', code, sig)
     })
     child.on('error', (err) => { this.alive = false; this.appendStderr(String(err)) })
@@ -111,24 +113,13 @@ export class AcpProcess extends EventEmitter {
 
   private consumeStdout(text: string): void {
     if (!text) return
-    let start = 0
-    if (this.droppingOversizedLine) {
-      const nl = text.indexOf('\n'); if (nl < 0) return
-      this.droppingOversizedLine = false; start = nl + 1; if (start >= text.length) return
-    }
-    const piece = start === 0 ? text : text.slice(start)
-    const buf = this.buffer === '' ? piece : this.buffer + piece
-    let pos = 0
-    for (let nl = buf.indexOf('\n'); nl >= 0; pos = nl + 1, nl = buf.indexOf('\n', pos)) {
-      const end = nl > pos && buf.charCodeAt(nl - 1) === 13 ? nl - 1 : nl
-      const line = buf.slice(pos, end).trim()
-      if (line) this.handleLine(line)
-    }
-    this.buffer = pos === 0 ? buf : (pos < buf.length ? buf.slice(pos) : '')
-    if (this.buffer.length > STDOUT_LINE_MAX_CHARS) {
+    const framed = frameNdjsonChunk(this.buffer, text, STDOUT_LINE_MAX_CHARS, this.droppingOversizedLine)
+    this.buffer = framed.remainder
+    this.droppingOversizedLine = framed.droppingOversized
+    if (framed.droppedCount > 0) {
       this.opts.log?.(`[acp] stdout line exceeded ${STDOUT_LINE_MAX_CHARS} chars without newline — discarding oversized frame`)
-      this.buffer = ''; this.droppingOversizedLine = true
     }
+    for (const line of framed.lines) this.handleLine(line)
   }
 
   private handleLine(line: string): void {
@@ -151,7 +142,7 @@ export class AcpProcess extends EventEmitter {
       const update = params.update && typeof params.update === 'object' ? (params.update as Record<string, unknown>) : null
       if (sid && update) {
         const cmds = extractAvailableCommands(update); if (cmds !== null) this.availableCommands = cmds
-        const set = this.sessionListeners.get(sid); if (set) for (const cb of [...set]) cb(update)
+        const set = this.sessionListeners.get(sid); if (set) for (const cb of [...set]) { try { cb(update) } catch { /* isolate listener */ } }
       }
     }
   }
@@ -165,21 +156,23 @@ export class AcpProcess extends EventEmitter {
     return () => { if (this.permissionDeniers.get(sid) === deny) this.permissionDeniers.delete(sid) }
   }
 
+  private safeWriteLine(payload: unknown): void { try { if (this.alive) this.writeLine(payload) } catch { /* pipe closed */ } }
+
   private handleServerRequest(id: number | string, method: string, params: Record<string, unknown>): void {
-    if (method !== 'session/request_permission') { this.writeLine({ jsonrpc: '2.0', id, error: { code: -32601, message: `Unsupported client method: ${method}` } }); return }
+    if (method !== 'session/request_permission') { this.safeWriteLine({ jsonrpc: '2.0', id, error: { code: -32601, message: `Unsupported client method: ${method}` } }); return }
     const sid = typeof params.sessionId === 'string' ? params.sessionId : ''
     if (sid && this.permissionDeniers.get(sid)?.(describePermissionRequest(params).toolName)) {
-      this.writeLine({ jsonrpc: '2.0', id, result: { outcome: resolvePermissionOutcome(params, 'deny') } }); return
+      this.safeWriteLine({ jsonrpc: '2.0', id, result: { outcome: resolvePermissionOutcome(params, 'deny') } }); return
     }
     const handler = sid ? this.permissionHandlers.get(sid) : undefined
     if (handler && this.opts.permissionMode !== 'skip' && this.opts.permissionMode !== 'plan') {
       void handler(params).then(
-        (outcome) => { if (this.alive) this.writeLine({ jsonrpc: '2.0', id, result: { outcome: outcome ?? pickPermissionOption(params, this.opts.permissionMode) } }) },
-        () => { if (this.alive) this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } }) },
+        (outcome) => { this.safeWriteLine({ jsonrpc: '2.0', id, result: { outcome: outcome ?? pickPermissionOption(params, this.opts.permissionMode) } }) },
+        () => { this.safeWriteLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } }) },
       )
       return
     }
-    this.writeLine({ jsonrpc: '2.0', id, result: { outcome: pickPermissionOption(params, this.opts.permissionMode) } })
+    this.safeWriteLine({ jsonrpc: '2.0', id, result: { outcome: pickPermissionOption(params, this.opts.permissionMode) } })
   }
 
   private writeLine(payload: unknown): void {
@@ -292,8 +285,9 @@ export class AcpProcess extends EventEmitter {
     if (!this.isAlive()) { this.close(); return }
     try { this.child?.stdin?.end() } catch { /* ignore */ }
     const exited = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), timeoutMs); timer.unref?.()
-      this.once('exit', () => { clearTimeout(timer); resolve(true) })
+      const onExit = () => { clearTimeout(timer); resolve(true) }
+      const timer = setTimeout(() => { this.off('exit', onExit); resolve(false) }, timeoutMs); timer.unref?.()
+      this.once('exit', onExit)
     })
     if (!exited) this.close(); else this.alive = false
   }

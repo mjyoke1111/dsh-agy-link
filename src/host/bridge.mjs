@@ -44,7 +44,22 @@ const formatHttpError = (res) =>
 // (most github write tools) are rejected wholesale. Advertise short aliases and keep the
 // original in _dshName so /call still addresses the harness-side tool.
 const NAME_ALIASES = [['mcp__github-mjyoke__', 'ghm_'], ['mcp__github__', 'gh_']]
-const shortName = (n) => { if (typeof n !== 'string') return n; for (const [p, r] of NAME_ALIASES) if (n.startsWith(p)) return r + n.slice(p.length); return n }
+const MAX_TOOL_ALIAS_LEN = 44
+const fnv1a32Hex = (s) => {
+  const bytes = Buffer.from(s, 'utf8')
+  let h = 0x811c9dc5
+  for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193) >>> 0 }
+  return h.toString(16).padStart(8, '0')
+}
+const shortName = (n) => {
+  if (typeof n !== 'string') return n
+  let a = n
+  for (const [p, r] of NAME_ALIASES) if (n.startsWith(p)) { a = r + n.slice(p.length); break }
+  const clean = a.replace(/[^a-zA-Z0-9_-]/g, '_')
+  if (clean.length <= MAX_TOOL_ALIAS_LEN) return clean
+  const hex = fnv1a32Hex(n), head = clean.slice(0, MAX_TOOL_ALIAS_LEN - 9).replace(/_+$/, '')
+  return head ? `${head}_${hex}` : `t_${hex}`
+}
 
 async function fetchTools() {
   const res = await post('/tools', {})
