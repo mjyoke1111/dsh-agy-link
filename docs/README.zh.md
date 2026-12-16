@@ -10,6 +10,10 @@
   <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT"/>
   <img src="https://img.shields.io/badge/node-%3E%3D24-green" alt="node"/>
   <img src="https://img.shields.io/badge/agy-%3E%3D1.5-purple" alt="agy >=1.5"/>
+  <a href="https://github.com/mjyoke1111/dsh-agy-link/releases"><img src="https://img.shields.io/github/downloads/mjyoke1111/dsh-agy-link/total?style=for-the-badge&color=22C55E&label=Total%20Downloads" alt="Total Downloads"/></a>
+  <a href="https://github.com/mjyoke1111/dsh-agy-link/stargazers"><img src="https://img.shields.io/github/stars/mjyoke1111/dsh-agy-link?style=for-the-badge&color=FBBF24&label=Stars" alt="GitHub Stars"/></a>
+  <a href="https://github.com/mjyoke1111/dsh-agy-link/network/members"><img src="https://img.shields.io/github/forks/mjyoke1111/dsh-agy-link?style=for-the-badge&color=38BDF8&label=Forks" alt="GitHub Forks"/></a>
+  <a href="https://buymeacoffee.com/mjyoke1111"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=071222&labelColor=0B192E" alt="Buy Me a Coffee"/></a>
 </p>
 
 <p align="center">
@@ -293,6 +297,17 @@ Windows 上所有 `agy.exe` 共用同一个凭据管理器条目 `gemini:antigra
 ## ⚠️ 免责声明
 
 本插件仅通过调用用户本地官方安装的未修改 `agy` CLI 进程进行交互。使用本插件需遵循 Google Antigravity 服务条款。
+
+## Support
+
+<p align="center">
+  If <strong>dsh-agy-link Plus</strong> saves you time, consider supporting ongoing development:
+</p>
+<p align="center">
+  <a href="https://buymeacoffee.com/mjyoke1111" target="_blank" rel="noopener noreferrer">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="48">
+  </a>
+</p>
 
 ## 许可证
 
