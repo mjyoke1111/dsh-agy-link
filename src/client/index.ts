@@ -17,7 +17,7 @@ import { installAgySlashUi } from './slash-commands.ts';
 import { installCompactionCard } from './compaction.ts';
 import { ensureScrollListener, disposeScrollListener, setOverlaySuspended } from './scroll-guard.ts';
 import { installSettingsNavIcon } from './icons.ts';
-import { disposeStatusPolling, ensureStatusPolling } from './status.ts';
+import { disposeStatusPolling, ensureStatusPolling, setOpenConsoleIntentHandler } from './status.ts';
 import { h } from './react.ts';
 import { injectGlobalStyles } from './styles.ts';
 import { agyModalStore } from './ui/Modal.ts';
@@ -44,11 +44,33 @@ function tryInstall(label: string, fn: () => (() => void) | void): () => void {
 	catch (err) { console.warn(`[dsh-agy-link] ${label}:`, err); return () => {}; }
 }
 
+function openAgySettingsSection(attempt = 0): void {
+	if (typeof document === 'undefined' || attempt > 40) return;
+	if (document.querySelector('.agy-console')) return;
+	const modal = document.querySelector('[data-shortcut-modal="settings"]');
+	if (modal) {
+		const nav = Array.from(modal.querySelectorAll('nav button')).find((b) => (b.textContent ?? '').trim() === 'Antigravity');
+		if (nav) { (nav as HTMLElement).click(); return; }
+		setTimeout(() => openAgySettingsSection(attempt + 1), 150);
+		return;
+	}
+	const trigger = Array.from(document.querySelectorAll('button[aria-haspopup="dialog"]')).find((b) =>
+		/settings|设置|設定/i.test(b.getAttribute('aria-label') ?? ''));
+	if (trigger) {
+		(trigger as HTMLElement).click();
+	} else {
+		const opener = document.querySelector('[data-sidebar-opener]');
+		if (opener) (opener as HTMLElement).click();
+	}
+	setTimeout(() => openAgySettingsSection(attempt + 1), 150);
+}
+
 export function apply(ctx: ClientContext): void {
 	setClientContext(ctx);
 	setServicesContext(ctx);
 	injectGlobalStyles();
-	ctx.effect(() => { ensureStatusPolling(); return () => { disposeStatusPolling(); }; }, 'agy-link: status polling');
+	setOpenConsoleIntentHandler(() => openAgySettingsSection());
+	ctx.effect(() => { ensureStatusPolling(); return () => { setOpenConsoleIntentHandler(null); disposeStatusPolling(); }; }, 'agy-link: status polling');
 
 	const locale = ctx.locale;
 	bindTranslator(ctx);

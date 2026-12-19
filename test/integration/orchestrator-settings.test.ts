@@ -143,6 +143,7 @@ test('issue #204: the Planner/Executor dropdown follows agy\'s role whitelist', 
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'] },
     { id: 'gemini-4-argon', name: 'Gemini 4 Argon', efforts: ['low', 'medium', 'high'] },
+    { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'] },
     { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'] },
@@ -155,16 +156,19 @@ test('issue #204: the Planner/Executor dropdown follows agy\'s role whitelist', 
   )
   assert.deepEqual(
     orchestratorRoleModelsFor('executor', catalog).map((m) => m.id),
-    ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
+    ['gemini-4-neon', 'gemini-helium', 'gemini-4-hydrogen', 'claude-sonnet-5-5'],
   )
   // Effort suffixes and the agy/ prefix are presentation variants of the same id.
   assert.equal(isOrchestratorRoleModel('planner', 'gemini-4-neon-xhigh'), true)
   assert.equal(isOrchestratorRoleModel('planner', 'agy/gemini-4-neon-high'), true)
   assert.equal(isOrchestratorRoleModel('planner', 'claude-opus-5-5@default'), true)
-  assert.equal(isOrchestratorRoleModel('executor', 'gemini-4-neon'), false)
+  assert.equal(isOrchestratorRoleModel('executor', 'gemini-4-neon'), true)
+  assert.equal(isOrchestratorRoleModel('executor', 'gemini-helium'), true)
   assert.equal(isOrchestratorRoleModel('planner', 'gemini-3.8-flash'), false)
   // The Btw dropdown is NOT role-scoped and keeps every worker model.
-  assert.equal(orchestratorRoleModels(catalog).includes(catalog[6]!), true)
+  const flash = catalog.find((m) => m.id === 'gemini-3.8-flash')
+  assert.ok(flash)
+  assert.equal(orchestratorRoleModels(catalog).includes(flash), true)
 })
 
 test('issue #204: syncOrchestratorSettingsFileAt merges settings.json and reports real changes', () => {

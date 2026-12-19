@@ -23,6 +23,7 @@ import { defineAgyMirrorTool, MIRROR_TOOL_NAME } from './host/mirror-tool.ts'
 import { closeProxyAgents } from './host/net.ts'
 import { setRuntimeAgyVersion } from './host/oauth.ts'
 import { createHostServices } from './host/services.ts'
+import { registerDshGoNative } from './host/dsh-go-native.ts'
 import { agyNotInstalledMessage } from './provider/call-context.ts'
 import { compareVersions, MIN_AGY_VERSION } from './runtime/agy/bin.ts'
 import { isolatedHomeEnv } from './runtime/agy/env.ts'
@@ -226,6 +227,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   }
 
   services.hostDir = fileURLToPath(new URL('.', import.meta.url))
+  registerDshGoNative(ctx, services)
   ctx.inject(['webServer'], (sub) => {
     const webServer = sub.get('webServer') as WebServerLike | undefined
     if (!webServer) return

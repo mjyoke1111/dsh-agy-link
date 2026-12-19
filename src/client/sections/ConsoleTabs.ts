@@ -82,9 +82,9 @@ export function renderConsoleTabBar({ t, activeTab, onSelectTab, accountCount, v
 			};
 			return h('button', {
 				key: tab.id, id: `agy-tab-${tab.id}`, type: 'button', role: 'tab', 'aria-selected': active,
-				'aria-controls': `agy-tabpanel-${tab.id}`, tabIndex: active ? 0 : -1, 'data-tab': tab.id,
+				'aria-controls': `agy-tabpanel-${tab.id}`, tabIndex: active ? 0 : -1, 'data-tab': tab.id, title: tab.label,
 				style: active ? S.tabBtnActive : S.tabBtn, onClick: () => onSelectTab(tab.id), onKeyDown,
-			}, h('span', null, tab.label), tab.badge !== undefined ? h('span', { style: S.tabCount }, tab.badge) : null);
+			}, h('span', { className: 'agy-console-tab-label' }, tab.label), tab.badge !== undefined ? h('span', { className: 'agy-console-tab-count', style: S.tabCount }, tab.badge) : null);
 		}));
 }
 

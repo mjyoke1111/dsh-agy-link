@@ -102,7 +102,7 @@ agy-link:
 | `<upstream>-plus.1` | Verified sync matching upstream `amlyczz/dsh-agy-link` release `<upstream>` | `0.6.138-plus.1` |
 | `<upstream>-plus.<N>` | Fork enhancement release on top of the same upstream base | `0.6.138-plus.2` |
 
-- **Automatic pickup:** [`.github/workflows/upstream-sync.yml`](./.github/workflows/upstream-sync.yml) checks upstream every 6 hours (or on manual dispatch), merges cleanly, updates SemVer via `scripts/sync-upstream-version.mjs`, runs the entire CI + coverage suite, and cuts a tagged GitHub Release only if every gate passes.
+- **Automatic pickup:** [`.github/workflows/upstream-sync.yml`](./.github/workflows/upstream-sync.yml) checks upstream every 6 hours (or on manual dispatch), applies upstream changes only to files the fork has not modified (fork-modified files, tests, scripts, and workflows stay untouched), updates SemVer via `scripts/sync-upstream-version.mjs`, runs the full test suite, and pushes to `main` only if every gate passes. Releases are not created automatically.
 - **Full upstream documentation** follows below. Original project & architecture by [**@amlyczz**](https://github.com/amlyczz/dsh-agy-link) and upstream contributors (MIT License) — see [**`CREDITS.md`**](./CREDITS.md) for full attribution.
 
 ---
@@ -138,7 +138,7 @@ Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the offi
 
 | | |
 | --- | --- |
-| 🤖 **Antigravity models, 4-tab console & Orchestrator** | Syncs the `agy 1.5.16` lineup (including `Gemini 4 Carbon` and `Orchestrator` roles), tick-list allow-list (`selectedModels`), `poolWideCatalog` routing, `--effort` refusal learning, and Planner/Executor overrides across the 4-tab console. |
+| 🤖 **Antigravity models, 4-tab console & Orchestrator** | Syncs the current lineup (including `Gemini Helium`, `Gemini 4 Carbon`, and `Orchestrator` roles), tick-list allow-list (`selectedModels`), `poolWideCatalog` routing, `--effort` refusal learning, and Planner/Executor overrides across the 4-tab console — plus a native **DSH Go Orchestrator panel** with Planner/Executor dropdowns, `Orch` capsule, and live pair strip. |
 | 🔁 **Per-family multi-account pool** | Independent active pins and cooldowns across `Gemini`, `Argon`, `Claude`, and `GPT-OSS`; sequential drain or round-robin with quota-expiry-first rotation, per-account isolated HOME + proxy, and Windows identity-leased slots (#199 freshness guard). |
 | 📊 **CLI-first quota console & busy deferral** | Prefers `agy -p /usage` (`quotaViaCli: true`) with official summary fallback; tracks 5h rolling, 7d weekly, and Argon weekly buckets, auto-defers background refreshes while turns are active, and drives host-backed `WarmupStatusBar`. |
 | 🛡️ **4 permission modes, sandbox & ACP default** | `permissionMode` supports `skip`, `auto`, `accept-edits`, and `plan` (`/aplan` enforces one-shot read-only); defaults to persistent `agy acp` stdio pool (reused for `isAux` calls with ephemeral `session/close` and pre-stream `cli` fallback) and a session-owned route for MCP-enabled turns. |

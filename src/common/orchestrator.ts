@@ -7,7 +7,7 @@ export type OrchestratorRole = 'planner' | 'executor'
 
 export const ORCHESTRATOR_ROLE_MODELS: Readonly<Record<OrchestratorRole, readonly string[]>> = {
   planner: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
-  executor: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
+  executor: ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
 }
 
 export function normalizeOrchestratorRoleModelId(modelId: string): string {

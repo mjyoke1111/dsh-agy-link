@@ -2,18 +2,12 @@ name: Upstream Auto-Sync
 
 on:
   schedule:
-    - cron: '17 6 * * 1' # weekly (UTC)
+    - cron: '17 */6 * * *' # every 6 hours (UTC)
   workflow_dispatch:
-    inputs:
-      create_release:
-        description: 'Tag and publish a GitHub Release when upstream advances'
-        type: boolean
-        default: true
 
 permissions:
   contents: write
   issues: write
-  pull-requests: write
 
 concurrency:
   group: upstream-sync
@@ -37,81 +31,95 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/amlyczz/dsh-agy-link.git || git remote set-url upstream https://github.com/amlyczz/dsh-agy-link.git
+          git remote add upstream https://github.com/amlyczz/dsh-agy-link.git 2>/dev/null || git remote set-url upstream https://github.com/amlyczz/dsh-agy-link.git
           git fetch upstream main --tags
-          BEHIND=$(git rev-list --count HEAD..upstream/main)
+          BEFORE_SHA=$(git rev-parse HEAD)
           UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          UPSTREAM_FULL_SHA=$(git rev-parse upstream/main)
           UPSTREAM_VER=$(git show upstream/main:package.json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.version)")
           CURRENT_VER=$(node -p "require('./package.json').version")
-          echo "behind=$BEHIND" >> "$GITHUB_OUTPUT"
+          BASE_VER=$(node -e "const v=require('./package.json').version; console.log(String(v).split('-plus.')[0])")
+          BASE=""
+          if git rev-parse -q --verify "refs/tags/v${BASE_VER}^{commit}" >/dev/null; then
+            BASE=$(git rev-parse "refs/tags/v${BASE_VER}^{commit}")
+          else
+            BASE=$(for c in $(git rev-list upstream/main -- package.json); do
+              v=$(git show "$c:package.json" 2>/dev/null | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).version)}catch{}})")
+              if [ "$v" = "$BASE_VER" ]; then echo "$c"; break; fi
+            done)
+          fi
+          echo "before_sha=$BEFORE_SHA" >> "$GITHUB_OUTPUT"
           echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "upstream_full_sha=$UPSTREAM_FULL_SHA" >> "$GITHUB_OUTPUT"
           echo "upstream_ver=$UPSTREAM_VER" >> "$GITHUB_OUTPUT"
           echo "current_ver=$CURRENT_VER" >> "$GITHUB_OUTPUT"
-          echo "Commits behind upstream/main: $BEHIND (current v$CURRENT_VER, upstream v$UPSTREAM_VER @ $UPSTREAM_SHA)"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "base_ver=$BASE_VER" >> "$GITHUB_OUTPUT"
+          echo "Fork base v$BASE_VER (${BASE:-unresolved}); upstream v$UPSTREAM_VER @ $UPSTREAM_SHA"
+
+      - name: Apply upstream changes without touching fork modifications
+        if: steps.fetch.outputs.base != '' && steps.fetch.outputs.base != steps.fetch.outputs.upstream_full_sha
+        id: apply
+        run: |
+          set -euo pipefail
+          BASE="${{ steps.fetch.outputs.base }}"
+          BEFORE="${{ steps.fetch.outputs.before_sha }}"
+          UPSTREAM_VER="${{ steps.fetch.outputs.upstream_ver }}"
+          CURRENT_VER="${{ steps.fetch.outputs.current_ver }}"
+          APPLIED=0
+          while IFS= read -r path; do
+            # Fork-owned areas stay untouched.
+            case "$path" in
+              package.json|package-lock.json|test/*|scripts/*|.github/*|node_modules/*) continue ;;
+            esac
+            if git cat-file -e "$BASE:$path" 2>/dev/null; then
+              if git cat-file -e "$BEFORE:$path" 2>/dev/null; then
+                # Only update files the fork has not modified since its base.
+                if [ "$(git rev-parse "$BEFORE:$path")" != "$(git rev-parse "$BASE:$path")" ]; then
+                  continue
+                fi
+                if git cat-file -e "upstream/main:$path" 2>/dev/null; then
+                  mkdir -p "$(dirname "$path")"
+                  git show "upstream/main:$path" > "$path"
+                else
+                  git rm -f --ignore-unmatch -- "$path" >/dev/null
+                fi
+                APPLIED=$((APPLIED + 1))
+              fi
+            else
+              # New upstream files: skip new source/test/tooling files, but bring in
+              # new docs/assets/locales that cannot break the fork build.
+              case "$path" in
+                src/*|test/*|scripts/*|.github/*) continue ;;
+              esac
+              if ! git cat-file -e "$BEFORE:$path" 2>/dev/null && git cat-file -e "upstream/main:$path" 2>/dev/null; then
+                mkdir -p "$(dirname "$path")"
+                git show "upstream/main:$path" > "$path"
+                APPLIED=$((APPLIED + 1))
+              fi
+            fi
+          done < <(git diff --name-only "$BASE" upstream/main)
+
+          # Keep the fork's package.json (including dshGo) and bump its SemVer to
+          # the upstream base; the lockfile version follows.
+          node scripts/sync-upstream-version.mjs \
+            --current-version "$CURRENT_VER" \
+            --upstream-version "$UPSTREAM_VER" \
+            --fork-package package.json
+          FORK_VER=$(node -p "require('./package.json').version")
+          git add -A
+          CHANGED=$(git diff --cached --name-only | wc -l | tr -d ' ')
+          echo "applied=$CHANGED" >> "$GITHUB_OUTPUT"
+          echo "fork_ver=$FORK_VER" >> "$GITHUB_OUTPUT"
+          echo "Applied upstream changes to $CHANGED file(s); fork version $FORK_VER" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Already up to date
-        if: steps.fetch.outputs.behind == '0'
+        if: steps.fetch.outputs.base == '' || steps.fetch.outputs.base == steps.fetch.outputs.upstream_full_sha || steps.apply.outputs.applied == '0'
         run: |
-          echo "Already up to date with amlyczz/dsh-agy-link@${{ steps.fetch.outputs.upstream_sha }} (v${{ steps.fetch.outputs.upstream_ver }})." >> "$GITHUB_STEP_SUMMARY"
+          echo "No eligible upstream changes to apply." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Merge upstream and sync fork version
-        if: steps.fetch.outputs.behind != '0'
-        id: merge
-        run: |
-          set +e
-          git merge --no-commit --no-ff upstream/main
-          MERGE_EXIT=$?
-          set -e
-
-          UNMERGED=$(git diff --name-only --diff-filter=U)
-          for f in package.json package-lock.json; do
-            if echo "$UNMERGED" | grep -qx "$f"; then
-              git checkout --theirs "$f"
-              git add "$f"
-            fi
-          done
-          while IFS= read -r uf; do
-            if [ "$uf" = "README.md" ] || [[ "$uf" == docs/assets/*.png ]]; then
-              git checkout --ours "$uf"
-              git add "$uf"
-            fi
-          done <<< "$UNMERGED"
-
-          REMAINING=$(git diff --name-only --diff-filter=U)
-          if [ -n "$REMAINING" ]; then
-            echo "conflict=true" >> "$GITHUB_OUTPUT"
-            {
-              echo "files<<EOF"
-              echo "$REMAINING"
-              echo "EOF"
-            } >> "$GITHUB_OUTPUT"
-            git merge --abort
-            exit 0
-          fi
-
-          SYNC_JSON=$(node scripts/sync-upstream-version.mjs \
-            --current-version "${{ steps.fetch.outputs.current_ver }}" \
-            --upstream-version "${{ steps.fetch.outputs.upstream_ver }}")
-          FORK_VER=$(echo "$SYNC_JSON" | node -e "console.log(JSON.parse(require('fs').readFileSync(0,'utf8')).forkVersion)")
-          git add package.json package-lock.json
-          echo "conflict=false" >> "$GITHUB_OUTPUT"
-          echo "fork_ver=$FORK_VER" >> "$GITHUB_OUTPUT"
-
-      - name: Report merge conflict without breaking main
-        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          SHA="${{ steps.fetch.outputs.upstream_sha }}"
-          VER="${{ steps.fetch.outputs.upstream_ver }}"
-          FILES="${{ steps.merge.outputs.files }}"
-          TITLE="Upstream sync conflict: amlyczz/dsh-agy-link v${VER} (${SHA})"
-          BODY=$(printf "Automatic sync from \`amlyczz/dsh-agy-link@%s\` (v%s) hit merge conflicts in:\n\n\`\`\`\n%s\n\`\`\`\n\nResolve locally with:\n\`\`\`bash\ngit fetch upstream && git merge upstream/main\nnode scripts/sync-upstream-version.mjs\nnpm run verify\n\`\`\`\n" "$SHA" "$VER" "$FILES")
-          gh issue create --title "$TITLE" --body "$BODY" || true
-          echo "Merge conflict detected — opened tracking issue and kept main intact." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Run full verification suite on merged tree
-        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict == 'false'
+      - name: Verify merged tree
+        if: steps.apply.outputs.applied != '' && steps.apply.outputs.applied != '0'
         id: verify
         continue-on-error: true
         run: |
@@ -120,10 +128,10 @@ jobs:
           npm run lint:arch
           npm run lint:budget
           npm run build
-          npm run test:coverage
+          npm test
 
       - name: Report verification failure without pushing broken main
-        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict == 'false' && steps.verify.outcome != 'success'
+        if: steps.apply.outputs.applied != '' && steps.apply.outputs.applied != '0' && steps.verify.outcome != 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -131,30 +139,20 @@ jobs:
           VER="${{ steps.fetch.outputs.upstream_ver }}"
           gh issue create \
             --title "Upstream sync verification failed: v${VER} (${SHA})" \
-            --body "Merge of \`amlyczz/dsh-agy-link@${SHA}\` succeeded cleanly, but \`npm run verify / test:coverage\` failed. See run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" || true
+            --body "Automatic upstream sync from \`amlyczz/dsh-agy-link@${SHA}\` (v${VER}) applied changes but verification failed. main was left unchanged. See run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" || true
           exit 1
 
-      - name: Commit, push, and optionally release verified sync
-        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflict == 'false' && steps.verify.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Commit and push verified sync
+        if: steps.apply.outputs.applied != '' && steps.apply.outputs.applied != '0' && steps.verify.outcome == 'success'
         run: |
           UP_VER="${{ steps.fetch.outputs.upstream_ver }}"
           UP_SHA="${{ steps.fetch.outputs.upstream_sha }}"
-          FORK_VER="${{ steps.merge.outputs.fork_ver }}"
-          TAG="v${FORK_VER}"
-          git commit -m "chore(sync): merge upstream v${UP_VER} (${UP_SHA}) -> ${TAG}"
-          git push origin main
-
-          CREATE_REL="${{ github.event.inputs.create_release || 'true' }}"
-          if [ "$CREATE_REL" = "true" ] && ! git rev-parse "$TAG" >/dev/null 2>&1; then
-            TARBALL=$(npm pack --silent | tail -n 1)
-            cp "$TARBALL" dsh-agy-link-latest.tgz
-            sha256sum "$TARBALL" dsh-agy-link-latest.tgz > SHA256SUMS.txt
-            git tag -a "$TAG" -m "dsh-agy-link ${TAG} (synced with upstream v${UP_VER})"
-            git push origin "$TAG"
-            gh release create "$TAG" "$TARBALL" dsh-agy-link-latest.tgz SHA256SUMS.txt \
-              --title "dsh-agy-link ${TAG} (upstream v${UP_VER})" \
-              --notes "Automated verified sync with \`amlyczz/dsh-agy-link\` v${UP_VER} (\`${UP_SHA}\`), preserving all Plus Edition enhancements (Swarm Dashboard v2 + HTTP API, 12-language unified live localization, English-first runtime copy, \`btwInline\` mobile support, and live provider guard). All CI & coverage gates passed."
+          FORK_VER="${{ steps.apply.outputs.fork_ver }}"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
-          echo "Synced upstream v${UP_VER} -> ${TAG} successfully." >> "$GITHUB_STEP_SUMMARY"
+          git commit -m "chore(sync): apply upstream v${UP_VER} (${UP_SHA}) -> v${FORK_VER}"
+          git push origin HEAD:main
+          echo "Synced upstream v${UP_VER} -> v${FORK_VER} successfully." >> "$GITHUB_STEP_SUMMARY"

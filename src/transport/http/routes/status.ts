@@ -1,3 +1,6 @@
+import { existsSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { stateDir } from '../../../common/config.ts'
 import { isOrchestratorModel } from '../../../common/orchestrator.ts'
 import type { ManagedAccount } from '../../../common/pool-types.ts'
 import { maskPoolProxyCredentials } from '../../../common/proxy-validate.ts'
@@ -32,6 +35,11 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
   const { version, dormantReason } = services.status
   runRoute(res, async () => {
     const cfg = getConfig()
+    const intentFile = join(stateDir(), 'open-console.intent')
+    let openConsoleIntent = false
+    if (existsSync(intentFile)) {
+      try { unlinkSync(intentFile); openConsoleIntent = true } catch { /* ignore */ }
+    }
     const cat = catalog.get()
     const poolData = pool?.getPoolData ? pool.getPoolData(cfg.proxyUrl?.trim() || undefined) : undefined
     const activeId = typeof pool?.getActiveAccountId === 'function'
@@ -51,7 +59,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
     const acpStatus = rawAcp && typeof rawAcp === 'object' && 'availableCommands' in rawAcp
       ? (({ availableCommands: _omit, ...rest }) => rest)(rawAcp as Record<string, unknown>) : rawAcp
     sendJsonWithEtag(req, res as RawRes, 200, {
-      plugin: 'dsh-agy-link', bin: bin(), version, dormantReason,
+      plugin: 'dsh-agy-link', bin: bin(), version, dormantReason, ...(openConsoleIntent ? { openConsoleIntent: true } : {}),
       enabled: cfg.enabled, permissionMode: cfg.permissionMode, sandbox: cfg.sandbox, agent: cfg.agent,
       agySettings: cfg.agySettings ? redactLine(cfg.agySettings) : cfg.agySettings,
       transport: cfg.transport, acpStatus, backgroundWakeup: cfg.backgroundWakeup,

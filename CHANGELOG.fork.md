@@ -1,3 +1,14 @@
+## v0.6.138-plus.10 (2026-12-20)
+
+### Orchestrator Helium support + native DSH Go picker
+
+- **Helium in Orchestrator roles (`src/common/orchestrator.ts`, `src/common/model-lineup.ts`):** Added `gemini-helium` (and `gemini-4-neon`) to the Orchestrator executor whitelist and added Helium to the default fallback model lineup, so both Web and CLI dropdowns offer Helium as an executor.
+- **Native DSH Go Orchestrator panel (`src/host/dsh-go-native.ts`, `package.json`):** Added a `dshGo` manifest with an **Orchestrator** panel, an `Orch` composer capsule, and a live pair strip. The panel shows the active pair, agy default (Neon High → Hydrogen High), and source; it provides Planner/Executor model + effort dropdowns, a **Neon + Helium** preset, and **Reset default**. Both surfaces write the same `runtime-overrides.json` used by the Web console.
+- **Web console phone layout (`src/client/global-css.ts`, `src/client/sections/ConsoleTabs.ts`):** Fixed the overlapping tab strip on narrow screens: the tab bar is now a 2-column grid with wrapping labels instead of being squeezed into the shared segmented-control rule; setting descriptions wrap instead of clipping.
+- **Direct open from DSH Go (`src/transport/http/routes/status.ts`, `src/client/status.ts`, `src/client/index.ts`):** The local Antigravity plugin's **Open Web** button now leaves an `open-console.intent` flag; the Web client consumes it on load and opens Settings → Antigravity automatically.
+- **Upstream auto-sync (`scripts/sync-upstream-version.mjs`, `.github/workflows/upstream-sync.yml`):** Rebuilt the sync workflow so a squashed fork with unrelated history is compared against its real upstream base tag: upstream changes are applied only to files the fork has not modified, while fork-modified files, tests, scripts, and workflows stay untouched; fork `package.json` (including `dshGo`) is kept and only its SemVer is bumped; the merged tree is verified before pushing `main` (no automatic release/tag). Runs every 6 hours or on manual dispatch.
+- **Tests:** Added `test/host/dsh-go-native.test.ts` and a `dshGo` preservation test; updated Orchestrator role and fallback lineup expectations.
+
 ## v0.6.138-plus.8 (2026-12-15)
 
 ### ACP Schedule/Background Protection, Ponytail Reliability Audit & Rust N-API v3 Accelerator (`rust/agy-link-fast`)

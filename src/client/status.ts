@@ -39,6 +39,7 @@ export interface StatusPayload {
 	btwEnabled?: boolean; btwInline?: boolean; slashCommandsEnabled?: boolean; tslEnabled?: boolean;
 	commandLocale?: string; btwModel?: string; btwEffort?: string; bindings?: number;
 	lastRun?: { processOk: boolean; processCode: string; durationMs: number; model: string; toolErrors: readonly string[] } | null;
+	openConsoleIntent?: boolean;
 }
 
 type FetchResult = { kind: 'ok'; data: StatusPayload; etag: string | null } | { kind: 'not-modified' } | { kind: 'error' };
@@ -125,6 +126,8 @@ async function fetchStatusRaw(force: boolean): Promise<FetchResult> {
 }
 
 const statusListeners = new Set<(s: StatusPayload) => void>();
+let openConsoleIntentHandler: (() => void) | null = null;
+export function setOpenConsoleIntentHandler(fn: (() => void) | null): void { openConsoleIntentHandler = fn; }
 let statusPollTimer: ReturnType<typeof setInterval> | null = null;
 let statusPollInterval = 3000;
 let statusFetchSeq = 0;
@@ -175,6 +178,10 @@ async function statusPollTick(force = false): Promise<void> {
 	const seq = ++statusFetchSeq;
 	const res = await fetchStatusRaw(force);
 	if (res.kind !== 'ok' || seq !== statusFetchSeq) return;
+	if (res.data.openConsoleIntent === true) {
+		delete res.data.openConsoleIntent;
+		try { openConsoleIntentHandler?.(); } catch { /* ignore */ }
+	}
 	if (res.etag !== null && res.etag === lastPublishedEtag) return;
 	const nextJson = comparableStatusJson(res.data);
 	const same = lastPublishedJson !== null && nextJson !== null

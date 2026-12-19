@@ -1,6 +1,6 @@
 {
   "name": "dsh-agy-link",
-  "version": "0.6.138-plus.8",
+  "version": "0.6.138-plus.10",
   "description": "Google Antigravity (agy CLI) models for DeepSeek Harness — stream Gemini/Claude/GPT-OSS subscriptions into DSH with thinking, tool activity, token usage and in-GUI Google OAuth login.",
   "type": "module",
   "license": "MIT",
@@ -90,6 +90,45 @@
         "locale"
       ],
       "platform": "web"
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "minApp": "1.3.0",
+    "title": "Antigravity Orchestrator",
+    "icon": "sparkle",
+    "contributes": {
+      "composer.actions": [
+        {
+          "id": "agy-orch-open",
+          "label": "Orch",
+          "icon": "sparkle",
+          "effect": {
+            "type": "open",
+            "page": "panel:agy-orchestrator"
+          }
+        }
+      ],
+      "composer.strip": [
+        {
+          "id": "agy-orch-strip",
+          "icon": "sparkle",
+          "panel": "agy-orchestrator"
+        }
+      ],
+      "panels": [
+        {
+          "id": "agy-orchestrator",
+          "title": "Orchestrator",
+          "icon": "sparkle",
+          "placement": [
+            "session.tab",
+            "features",
+            "plugin"
+          ],
+          "presentation": "page"
+        }
+      ]
     }
   },
   "files": [

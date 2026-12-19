@@ -100,7 +100,7 @@ agy-link:
 | `<upstream>-plus.1` | Verified sync matching upstream `amlyczz/dsh-agy-link` release `<upstream>` | `0.6.138-plus.1` |
 | `<upstream>-plus.<N>` | Fork enhancement release on top of the same upstream base | `0.6.138-plus.2` |
 
-- **Automatic pickup:** [`.github/workflows/upstream-sync.yml`](../.github/workflows/upstream-sync.yml) checks upstream every 6 hours (or on manual dispatch), merges cleanly, updates SemVer via `scripts/sync-upstream-version.mjs`, runs the entire CI + coverage suite, and cuts a tagged GitHub Release only if every gate passes.
+- **Automatic pickup:** [`.github/workflows/upstream-sync.yml`](../.github/workflows/upstream-sync.yml) checks upstream every 6 hours (or on manual dispatch), applies upstream changes only to files the fork has not modified (fork-modified files, tests, scripts, and workflows stay untouched), updates SemVer via `scripts/sync-upstream-version.mjs`, runs the full test suite, and pushes to `main` only if every gate passes. Releases are not created automatically.
 - **Full upstream documentation** follows below. Original project & architecture by [**@amlyczz**](https://github.com/amlyczz/dsh-agy-link) and upstream contributors (MIT License) — see [**`CREDITS.md`**](../CREDITS.md) for full attribution.
 
 ---

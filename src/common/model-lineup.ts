@@ -11,6 +11,7 @@ export const PREFERRED_OPENAI = 'gpt-oss-120b-medium'
 export const DEFAULT_FALLBACK_MODELS: readonly FallbackModelDef[] = [
   { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
   { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'] },
+  { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'] },
   { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
   { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
   { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },

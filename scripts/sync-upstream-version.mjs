@@ -59,13 +59,18 @@ export function ensureForkFiles(files) {
   return list
 }
 
-export function applyForkMetadata(cwd, { upstreamVersion, currentVersion, bumpFork = false } = {}) {
+export function applyForkMetadata(cwd, { upstreamVersion, currentVersion, bumpFork = false, forkPackagePath } = {}) {
   const pkgPath = resolve(cwd, 'package.json')
   const lockPath = resolve(cwd, 'package-lock.json')
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
   const baseUpstream = upstreamVersion ?? readUpstreamPackageVersion(cwd)
   const effectiveCurrent = currentVersion ?? pkg.version
   const nextVersion = computeForkVersion(effectiveCurrent, baseUpstream, bumpFork)
+
+  if (forkPackagePath && existsSync(forkPackagePath)) {
+    const forkPkg = JSON.parse(readFileSync(forkPackagePath, 'utf8'))
+    if (forkPkg.dshGo !== undefined) pkg.dshGo = forkPkg.dshGo
+  }
 
   pkg.version = nextVersion
   pkg.files = ensureForkFiles(pkg.files)
@@ -91,8 +96,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const bumpFork = args.includes('--bump-fork')
   const upIdx = args.indexOf('--upstream-version')
   const curIdx = args.indexOf('--current-version')
+  const forkIdx = args.indexOf('--fork-package')
   const upstreamVersion = upIdx !== -1 ? args[upIdx + 1] : undefined
   const currentVersion = curIdx !== -1 ? args[curIdx + 1] : undefined
-  const res = applyForkMetadata(process.cwd(), { upstreamVersion, currentVersion, bumpFork })
+  const forkPackagePath = forkIdx !== -1 ? args[forkIdx + 1] : undefined
+  const res = applyForkMetadata(process.cwd(), { upstreamVersion, currentVersion, bumpFork, forkPackagePath })
   console.log(JSON.stringify(res))
 }
